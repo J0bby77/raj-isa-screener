@@ -898,7 +898,7 @@ def _selftest(verbose: bool = True) -> int:
     try:
         def _w8c(n, st):
             json.dump({"summary": {"capital_decision_engine": {"concentration": {"mode": "LIVE", "n_bundles_evaluated": n,
-                       "impact": {"state": st}}}}}, open(os.path.join(_d8c, "run_context_dec_2026.json"), "w"))
+                       "impact": {"state": st}}}}}, open(os.path.join(_d8c, "run_context_dec_2099.json"), "w"))   # ISA-0980: a month that cannot exist
         _w8c(3, "OK")
         ok("P8c MUST-FIRE: a LIVE engine record that evaluated bundles is real pre-run evidence (readiness stays READY "
            "after the first LIVE run)", real_shadow_evidence(_d8c)["state"] == "PRESENT")

@@ -660,17 +660,57 @@ def log_fund_actions(ledger_path, fund_actions, month=None, receipt_verification
     return logged
 
 
+# ⚑ ISA-0917 (02-Dec-2026): the spec NAMES month artefacts (run_context_<mmm>.json, step9_pre_<mmm>.json), and the
+#   post-review capture_archive --purge MOVES them into the decision-capture archive. The four CLI readers opened the
+#   named path raw, so the Checkpoint-D re-check after Sunday's purge crashed (FileNotFoundError, 28-Oct parallel).
+#   ONE resolver: the named path if it exists, else month_artefacts.resolve (LIVE copy, else the byte-verified
+#   archived copy). Neither -> FileNotFoundError naming both homes; unreadable JSON -> ValueError. Never a silent
+#   None for a file the spec names (two readers swallowed every exception before).
+class SpecInputError(ValueError):
+    """A month artefact the Checkpoint-D spec names cannot be read (ISA-0917)."""
+
+
+def _spec_file(spec, key):
+    p = (spec or {}).get(key)
+    if not p:
+        return None
+    if os.path.exists(p):
+        return p
+    import month_artefacts as _ma
+    d, n = os.path.split(p)
+    base = d or os.getcwd()
+    r = _ma.resolve(base, n)
+    if os.path.exists(r):
+        return r
+    raise FileNotFoundError("ISA-0917: spec %s %r is neither at its named path nor archived under %s - "
+                            "Checkpoint-D refuses rather than read another month" % (key, p, _ma.archive_dir(base)))
+
+
+def _spec_json(spec, key):
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('checkpoint_d', '_spec_json')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks a Checkpoint-D read
+        pass
+    p = _spec_file(spec, key)
+    if p is None:
+        return None
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+    except ValueError as exc:
+        raise SpecInputError("ISA-0917: spec %s %s is not readable JSON (%s)" % (key, p, exc))
+
+
 def _step9_records(spec):
     """ISA-0607: the CLI previously called the validator WITHOUT step9 records, so ticks 4, 6 and
     7 could never fire from the command line. A spec may carry `step9_records` directly or name
     the run's `step9_pre` file; records are then keyed by ticker from deployment_priority_rank."""
     if spec.get("step9_records"):
         return spec["step9_records"]
-    p = spec.get("step9_pre")
-    if not p:
+    doc = _spec_json(spec, "step9_pre")                                 # ISA-0917: archive-aware, fails visibly
+    if doc is None:
         return None
-    with open(p, encoding="utf-8") as fh:
-        doc = json.load(fh)
     return {r.get("ticker"): r for r in (doc.get("deployment_priority_rank") or [])
             if isinstance(r, dict) and r.get("ticker")}
 
@@ -679,41 +719,30 @@ def _opportunity_set(spec):
     """ISA-0608: the router's feasible-population view, from the spec or the run's run_context."""
     if spec.get("opportunity_set") is not None:
         return spec["opportunity_set"]
-    p = spec.get("run_context")
-    if not p:
+    rc = _spec_json(spec, "run_context")                                # ISA-0917
+    if rc is None:
         return None
-    with open(p, encoding="utf-8") as fh:
-        rc = json.load(fh)
     return ((((rc.get("summary") or {}).get("capital_destination") or {}).get("pipeline") or {})
             .get("opportunity_set"))
 
 
 def _router_summary(spec):
     """ISA-0912: the run's router summary (run_context.summary.capital_destination) when the spec names the run_context."""
-    p = spec.get("run_context")
-    if not p:
+    rc = _spec_json(spec, "run_context")                                # ISA-0917: never a silent None for a named file
+    if rc is None:
         return None
-    try:
-        with open(p, encoding="utf-8") as fh:
-            return ((json.load(fh).get("summary") or {}).get("capital_destination")) or None
-    except Exception:                                                   # noqa: BLE001
-        return None
+    return ((rc.get("summary") or {}).get("capital_destination")) or None
 
 
 def _fund_max(spec):
     """ISA-0867: the run's router fund offer (summary.capital_destination.fund_max_gbp), from the spec or run_context."""
     if spec.get("fund_max_gbp") is not None:
         return float(spec["fund_max_gbp"])
-    p = spec.get("run_context")
-    if not p:
+    rc = _spec_json(spec, "run_context")                                # ISA-0917
+    if rc is None:
         return None
-    try:
-        with open(p, encoding="utf-8") as fh:
-            rc = json.load(fh)
-        v = (((rc.get("summary") or {}).get("capital_destination") or {}).get("fund_max_gbp"))
-        return None if v is None else float(v)
-    except Exception:                                                   # noqa: BLE001
-        return None
+    v = (((rc.get("summary") or {}).get("capital_destination") or {}).get("fund_max_gbp"))
+    return None if v is None else float(v)
 
 
 def _selftest() -> int:
@@ -978,7 +1007,43 @@ def _selftest() -> int:
     _x = validate_checkpoint_d(feas, _nd, cases, feas, new_capital_control=_opn2, decision_receipt=_ra, engine_authority="LIVE",
                                router_summary={"decision_receipt": {"judgement_refused": []}})
     assert not _x["passed"], "NEGATIVE CONTROL (ISA-0912): an empty judgement refusal leaves the selection executable"
-    print("checkpoint_d selftest OK (ISA-0607 tick 7 + ISA-0608 tick 8 + ISA-0616 tick 9 + ISA-0807 tick 10 + ISA-0804 tick 11 + ISA-0867 tick 12 + ISA-0868 binding + ISA-0912 NO_STOCK_ADDITION: must-fire, negative control, absent verdict)")
+    # ⚑ ISA-0917 MUST-FIRE + NEGATIVE CONTROL: the same spec re-checked before and after the archive purge reads the
+    #   same inputs; an absent or corrupt named artefact fails visibly (never a None that changes a tick).
+    import tempfile as _tf17, shutil as _sh17, month_artefacts as _ma17
+    _d17 = _tf17.mkdtemp(prefix="ckd_0917_")
+    _rc17 = {"summary": {"capital_destination": {"fund_max_gbp": 1234.5, "pipeline": {"opportunity_set": {"id": "OS-x", "checkpoint_d_top5": ["NTAP"]}}}}}
+    _s9 = {"deployment_priority_rank": [{"ticker": "NTAP", "broker_dealability": "DEALABLE_ONLINE"}]}
+    _p_rc = os.path.join(_d17, "run_context_nov_2026.json"); _p_s9 = os.path.join(_d17, "step9_pre_nov_2026.json")
+    json.dump(_rc17, open(_p_rc, "w")); json.dump(_s9, open(_p_s9, "w"))
+    _spec17 = {"run_context": _p_rc, "step9_pre": _p_s9}
+    _before = (_opportunity_set(_spec17), _fund_max(_spec17), _router_summary(_spec17), _step9_records(_spec17))
+    os.makedirs(_ma17.archive_dir(_d17))
+    _sh17.move(_p_rc, os.path.join(_ma17.archive_dir(_d17), "run_context_nov_2026.json"))
+    _sh17.move(_p_s9, os.path.join(_ma17.archive_dir(_d17), "step9_pre_nov_2026.json"))
+    _after = (_opportunity_set(_spec17), _fund_max(_spec17), _router_summary(_spec17), _step9_records(_spec17))
+    assert _after == _before and _before[1] == 1234.5, \
+        "MUST-FIRE (ISA-0917): after capture_archive --purge the re-check must read the archived copy, identically"
+    _cwd17 = os.getcwd(); os.chdir(_d17)
+    try:
+        assert _fund_max({"run_context": "run_context_nov_2026.json"}) == 1234.5, \
+            "MUST-FIRE (ISA-0917): the Run_Context spelling (bare file name, cwd = Investment Analysis) resolves to the archive"
+    finally:
+        os.chdir(_cwd17)
+    for _fn in (_opportunity_set, _fund_max, _router_summary):
+        try:
+            _fn({"run_context": os.path.join(_d17, "run_context_dec_2026.json")}); raise AssertionError("no raise")
+        except FileNotFoundError as _e17:
+            assert "ISA-0917" in str(_e17), "NEGATIVE CONTROL (ISA-0917): an absent month artefact must fail visibly"
+    open(os.path.join(_ma17.archive_dir(_d17), "run_context_nov_2026.json"), "w").write("{corrupt")
+    for _fn in (_opportunity_set, _fund_max, _router_summary):
+        try:
+            _fn(_spec17); raise AssertionError("no raise")
+        except SpecInputError:
+            pass
+    assert _fund_max({"fund_max_gbp": 7}) == 7.0 and _opportunity_set({}) is None and _router_summary({}) is None, \
+        "NEGATIVE CONTROL (ISA-0917): a spec that names nothing reads nothing"
+    _sh17.rmtree(_d17, ignore_errors=True)
+    print("checkpoint_d selftest OK (ISA-0607 tick 7 + ISA-0608 tick 8 + ISA-0616 tick 9 + ISA-0807 tick 10 + ISA-0804 tick 11 + ISA-0867 tick 12 + ISA-0868 binding + ISA-0912 NO_STOCK_ADDITION: must-fire, negative control, absent verdict + ISA-0917 archive-aware spec inputs)")
     return 0
 
 

@@ -38,14 +38,15 @@ except Exception:                                       # noqa: BLE001
         return None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCHEMA_VERSION = "1.1.0"          # 1.1.0 (ISA-0747): + income_stmt_ttm (additive)
+SCHEMA_VERSION = "1.2.0"          # 1.1.0 (ISA-0747): + income_stmt_ttm (additive)
+                                  # 1.2.0 (ISA-0985): + balance_sheet_quarterly, shares_full, Treasury Shares Number (additive)
 PROVIDER = "yfinance"
 EST_COLS = ("avg", "low", "high", "yearAgoEps", "yearAgoRevenue", "numberOfAnalysts", "growth", "currency")
 PERIODS = ("0y", "+1y", "0q", "+1q")
 INC_ROWS = ("EBITDA", "Normalized EBITDA", "EBIT", "Total Revenue", "Operating Revenue", "Net Income",
             "Diluted Average Shares", "Basic Average Shares")
 BS_ROWS = ("Total Debt", "Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments",
-           "Net Debt", "Ordinary Shares Number", "Share Issued")
+           "Net Debt", "Ordinary Shares Number", "Share Issued", "Treasury Shares Number")
 INFO_KEYS = ("currency", "financialCurrency", "currentPrice", "regularMarketPrice", "marketCap",
              "enterpriseValue", "ebitda", "totalRevenue", "totalDebt", "totalCash", "sharesOutstanding",
              "impliedSharesOutstanding", "floatShares", "forwardEps", "trailingEps", "forwardPE",
@@ -62,7 +63,13 @@ SCORED_KEYS = ("expected_return_12_24m", "er_state", "er_growth", "er_rerate", "
 # the fields whose coverage is reported (the ISA-0722 amendment list)
 COVERAGE_FIELDS = ("eps_fy0_fy1", "eps_dispersion", "eps_analysts", "rev_fy0_fy1", "rev_dispersion",
                    "rev_analysts", "fiscal_periods", "multiple_anchor_regime", "ebitda_revenue_history",
-                   "ttm_ebitda_4q", "ttm_provider", "net_debt_history", "shares", "dividend_state")
+                   "ttm_ebitda_4q", "ttm_provider", "net_debt_history", "shares", "dividend_state",
+                   "diluted_shares", "bs_shares")
+# ISA-0985 (02-Dec-2026): the capital inputs whose coverage is watched capture-on-capture. Yahoo dropped the
+# income-statement share rows after the 31-Oct capture (204/204 -> 0/78) and nothing alarmed.
+CAPITAL_COVERAGE_FIELDS = ("eps_fy0_fy1", "rev_fy0_fy1", "fiscal_periods", "ttm_ebitda_4q", "ttm_provider",
+                           "net_debt_history", "diluted_shares", "bs_shares", "dividend_state")
+COVERAGE_DRIFT_RATIO = 0.5        # alarm when a capital field covers < 50% of the prior capture's share
 
 
 def _num(x):
@@ -164,7 +171,74 @@ def _coverage(rec) -> Dict[str, bool]:
                                 if "Total Debt" in v or "Net Debt" in v) >= 2,
         "shares": _num(info.get("sharesOutstanding")) is not None,
         "dividend_state": (rec.get("dividend") or {}).get("state") in ("PRESENT", "ZERO"),
+        # ISA-0985: the EV route's share inputs, measured separately (diluted statement rows; balance-sheet count)
+        "diluted_shares": any(_num((v or {}).get("Diluted Average Shares")) for t in
+                              ("income_stmt_ttm", "income_stmt_quarterly", "income_stmt_annual")
+                              for v in (rec.get(t) or {}).values()),
+        "bs_shares": any(_num((v or {}).get("Ordinary Shares Number")) for t in
+                         ("balance_sheet_quarterly", "balance_sheet_annual")
+                         for v in (rec.get(t) or {}).values()),
     }
+
+
+def _shares_full(series) -> Optional[dict]:
+    """ISA-0985: the latest observation of yfinance get_shares_full (all-class basic count) - a cross-check."""
+    try:
+        if series is None or len(series) == 0:
+            return None
+        s = series.dropna()
+        s = s[s > 0]
+        if len(s) == 0:
+            return None
+        s = s.sort_index()
+        return {"as_of": str(s.index[-1])[:10], "value": float(s.iloc[-1]), "n_obs": int(len(s))}
+    except Exception:                                                   # noqa: BLE001
+        return None
+
+
+def _prior_capture_path(out_path: str, month_label: str) -> Optional[str]:
+    """The previous month's capture file beside out_path (mmm_yyyy labels), or None."""
+    mons = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+    try:
+        m, y = str(month_label).lower().split("_")
+        i, y = mons.index(m), int(y)
+        pm, py = (mons[i - 1], y) if i > 0 else ("dec", y - 1)
+        pp = os.path.join(os.path.dirname(os.path.abspath(out_path)), "pit_capture_%s_%d.jsonl" % (pm, py))
+        return pp if os.path.exists(pp) else None
+    except Exception:                                                   # noqa: BLE001
+        return None
+
+
+def coverage_drift(cur_recs, prior_path: Optional[str]) -> dict:
+    """ISA-0985: per capital field, coverage share now vs the prior capture (recomputed from the prior
+    records with THIS code, so a field added later is still compared). Alarm: now < 50% of prior."""
+    if not prior_path:
+        return {"state": "NO_PRIOR", "alarms": [], "fields": {}}
+    latest = {}
+    try:
+        for line in open(prior_path, encoding="utf-8"):
+            try:
+                rr = json.loads(line)
+            except ValueError:
+                continue
+            if rr.get("state") == "CAPTURED":
+                latest[rr.get("ticker")] = rr
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "PRIOR_UNREADABLE", "why": str(exc)[:120], "alarms": [], "fields": {}}
+    prior = list(latest.values())
+    cur = [r for r in cur_recs if r.get("state") == "CAPTURED"]
+    if not prior or not cur:
+        return {"state": "NO_BASE", "alarms": [], "fields": {}, "n_prior": len(prior), "n_cur": len(cur)}
+    fields, alarms = {}, []
+    for f in CAPITAL_COVERAGE_FIELDS:
+        pf = sum(1 for r in prior if _coverage(r).get(f)) / len(prior)
+        cf = sum(1 for r in cur if (r.get("coverage") or _coverage(r)).get(f)) / len(cur)
+        fields[f] = {"prior": round(pf, 4), "now": round(cf, 4)}
+        if pf > 0 and cf < COVERAGE_DRIFT_RATIO * pf:
+            alarms.append("%s %.0f%% -> %.0f%%" % (f, 100 * pf, 100 * cf))
+    return {"state": "ALARM" if alarms else "OK", "alarms": alarms, "fields": fields,
+            "prior": os.path.basename(prior_path), "n_prior": len(prior), "n_cur": len(cur),
+            "rule": "capital field coverage < %.0f%% of the prior capture's (ISA-0985)" % (100 * COVERAGE_DRIFT_RATIO)}
 
 
 def record(ticker: str, data: Optional[dict], *, scored: Optional[dict], meta: Optional[dict],
@@ -195,12 +269,14 @@ def record(ticker: str, data: Optional[dict], *, scored: Optional[dict], meta: O
     rec["income_stmt_quarterly"] = _stmt(data.get("quarterly_income_stmt"), INC_ROWS, 5)
     rec["income_stmt_ttm"] = _stmt(data.get("ttm_income_stmt"), INC_ROWS, 1)       # ISA-0747
     rec["balance_sheet_annual"] = _stmt(data.get("balance_sheet"), BS_ROWS, 5)
+    rec["balance_sheet_quarterly"] = _stmt(data.get("quarterly_balance_sheet"), BS_ROWS, 5)   # ISA-0985
+    rec["shares_full"] = _shares_full(data.get("shares_full"))                                # ISA-0985
     rec["dividend"] = _dividend(info)
     rec["scored"] = {k: _jsonable((scored or {}).get(k)) for k in SCORED_KEYS if (scored or {}).get(k) is not None}
     rec["table_fingerprints"] = {k: _sha(rec.get(k)) for k in
                                  ("eps_estimate", "revenue_estimate", "growth_estimates",
                                   "income_stmt_annual", "income_stmt_quarterly", "income_stmt_ttm",
-                                  "balance_sheet_annual", "info")}
+                                  "balance_sheet_annual", "balance_sheet_quarterly", "shares_full", "info")}
     rec["coverage"] = _coverage(rec)
     rec["state"] = "CAPTURED"
     rec["fingerprint"] = _sha({k: v for k, v in rec.items() if k != "identity"})
@@ -263,7 +339,8 @@ def capture(*, raw_data: dict, fetch_errors: dict, population: list, ticker_meta
         for r in cap:
             s = (r.get("dividend") or {}).get("state")
             div[s] = div.get(s, 0) + 1
-        return {"state": "OK", "mode": "CAPTURE_ONLY", "identity": ident,
+        drift = coverage_drift(recs, _prior_capture_path(out_path, month_label))      # ISA-0985
+        return {"state": "OK", "mode": "CAPTURE_ONLY", "identity": ident, "coverage_drift": drift,
                 "n_population": len(population), "n_captured": len(cap),
                 "n_fetch_failed": sum(1 for r in recs if r.get("state") == "FETCH_FAILED"),
                 "n_capture_failed": len(errors), "capture_errors": dict(list(errors.items())[:20]),
@@ -297,8 +374,10 @@ def _selftest(verbose: bool = True) -> int:
     cols = pd.to_datetime(["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"])
     inc = pd.DataFrame([[20.0, 18, 16, 15], [100.0, 90, 80, 75]], index=["EBITDA", "Total Revenue"], columns=cols)
     qc = pd.to_datetime(["2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30"])
-    qinc = pd.DataFrame([[5.0, 5, 5, 5], [25.0, 25, 25, 25]], index=["EBITDA", "Total Revenue"], columns=qc)
-    bs = pd.DataFrame([[50.0, 55, 60], [10.0, 12, 9]], index=["Total Debt", "Cash And Cash Equivalents"], columns=cols[:3])
+    qinc = pd.DataFrame([[5.0, 5, 5, 5], [25.0, 25, 25, 25], [10.0, 10, 10, 10]],
+                        index=["EBITDA", "Total Revenue", "Diluted Average Shares"], columns=qc)
+    bs = pd.DataFrame([[50.0, 55, 60], [10.0, 12, 9], [9.8, 9.8, 9.8]],
+                      index=["Total Debt", "Cash And Cash Equivalents", "Ordinary Shares Number"], columns=cols[:3])
     info = {"currency": "USD", "sharesOutstanding": 1e8, "lastFiscalYearEnd": 1766880000,
             "nextFiscalYearEnd": 1798416000, "dividendRate": 0.0}
     data = {"info": info, "earnings_estimate": ee, "revenue_estimate": re_, "income_stmt": inc,
@@ -353,6 +432,34 @@ def _selftest(verbose: bool = True) -> int:
                        dry_run=True)
         ok("NEGATIVE CONTROL: dry run writes nothing", res4["written"] == 0
            and not os.path.exists(os.path.join(d, "z.jsonl")))
+    # ISA-0985
+    qbs = pd.DataFrame([[9.9, 9.8]], index=["Ordinary Shares Number"], columns=qc[:2])
+    sf = pd.Series([9.7, 9.9, float("nan")], index=pd.to_datetime(["2026-07-01", "2026-09-01", "2026-09-02"]))
+    r6 = record("TST", dict(data, quarterly_balance_sheet=qbs, shares_full=sf), scored=scored, meta={}, identity=ident)
+    ok("ISA-0985: quarterly balance-sheet share count and the latest shares_full observation are captured",
+       r6["balance_sheet_quarterly"] == {"2026-06-30": {"Ordinary Shares Number": 9.9}, "2026-03-31": {"Ordinary Shares Number": 9.8}}
+       and r6["shares_full"] == {"as_of": "2026-09-01", "value": 9.9, "n_obs": 2}, (r6.get("balance_sheet_quarterly"), r6.get("shares_full")))
+    r7 = record("TST", dict(data, quarterly_income_stmt=qinc.drop("Diluted Average Shares")), scored=scored, meta={}, identity=ident)
+    ok("ISA-0985 MUST-FIRE: no diluted share row anywhere -> coverage diluted_shares False; bs_shares still True",
+       r7["coverage"]["diluted_shares"] is False and r7["coverage"]["bs_shares"] is True, r7["coverage"])
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "pit_capture_nov_2026.jsonl"), "w") as fh:
+            for _ in range(4):
+                fh.write(json.dumps(r) + "\n")
+        rs = capture(raw_data={"TST": dict(data, quarterly_income_stmt=qinc.drop("Diluted Average Shares"))},
+                     fetch_errors={}, population=["TST"], ticker_meta={}, scored_results={},
+                     month_label="dec_2026", root=d, out_path=os.path.join(d, "pit_capture_dec_2026.jsonl"))
+        dr = rs.get("coverage_drift") or {}
+        ok("ISA-0985 MUST-FIRE: a capital field falling 100% -> 0% vs the prior capture ALARMS (diluted_shares)",
+           dr.get("state") == "ALARM" and any(a.startswith("diluted_shares") for a in dr.get("alarms", [])), dr)
+        rs2 = capture(raw_data={"TST": data}, fetch_errors={}, population=["TST"], ticker_meta={}, scored_results={},
+                      month_label="dec_2026", root=d, out_path=os.path.join(d, "pit_capture_dec_2026.jsonl"), dry_run=True)
+        ok("ISA-0985 NEGATIVE CONTROL: unchanged coverage -> drift OK, no alarm",
+           (rs2.get("coverage_drift") or {}).get("state") == "OK", rs2.get("coverage_drift"))
+        rs3 = capture(raw_data={"TST": data}, fetch_errors={}, population=["TST"], ticker_meta={}, scored_results={},
+                      month_label="mar_2027", root=d, out_path=os.path.join(d, "pit_capture_mar_2027.jsonl"), dry_run=True)
+        ok("ISA-0985: no prior capture file -> NO_PRIOR (typed, never an alarm or a raise)",
+           (rs3.get("coverage_drift") or {}).get("state") == "NO_PRIOR", rs3.get("coverage_drift"))
     print("pit_capture selftest: %d failure(s)" % len(fails))
     return 1 if fails else 0
 

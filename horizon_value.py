@@ -13,7 +13,8 @@ EV/EBITDA route (§10.3):
     NTM_REV  = w0 * REV(0y) + (1 - w0) * REV(+1y)             w0 = share of FY0 left in the horizon
     MARGIN   = TTM_EBITDA / TTM_REV                           production base (TTM, 4 quarters)
     M0       = (P0 * SHARES + ND) / TTM_EBITDA                SAME EBITDA definition as the base
-    EV_T     = NTM_REV * MARGIN * M0 * (1 + r)
+    G12      = (NTM_REV / TTM_REV) ** (12 / (12 + AGE_M))          AGE_M = months from TTM end to as_of (ISA-0984)
+    EV_T     = TTM_REV * G12 * MARGIN * M0 * (1 + r)            the NTM/TTM ratio spans 12 + AGE_M months; aligned
     P_T      = (EV_T - ND_BASE) / SHARES_BASE                 share count enters ONCE (ISA-0745)
 
 r is the APPROVED bounded re-rate already stamped on the row by expected_return (not
@@ -43,10 +44,28 @@ import os
 from typing import Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HV_METHOD_VERSION = "HV-1.2"   # 1.1 (ISA-0747/0197): period normalisation + three-currency basis
+HV_METHOD_VERSION = "HV-1.3"   # 1.3 (ISA-0984, 02-Dec-2026): EV revenue growth aligned to the 12-month horizon
+                               #     + (ISA-0985, same release): typed share-source ladder for the EV denominator
+                               # 1.1 (ISA-0747/0197): period normalisation + three-currency basis
                                # 1.2 (ISA-0197 FX closure 24-Sep): ECB SDMX FX authority (ecb_fx), exp(+-sigma)
                                #     1y AND 3y sensitivities, prospective route record; yfinance FX retired;
                                #     ESTIMATE currency basis (GMAB DKK revenue consensus vs USD reporting)
+# ISA-0984 (02-Dec-2026): rollback flag. True = the EV revenue growth ratio NTM_REV/TTM_REV, which spans
+# 12 + AGE_M months because the TTM ends AGE_M months before as_of, is aligned geometrically to the declared
+# 12-month horizon. False restores HV-1.2 (unaligned; measured median +4.1pp overstatement, Nov-2026).
+EV_GROWTH_HORIZON_ALIGNED = True
+# ISA-0985 (02-Dec-2026, Raj approved): share-source ladder. Yahoo stopped publishing income-statement share rows
+# after the 31-Oct capture. (1) diluted statement row (unchanged); (2) balance-sheet 'Ordinary Shares Number'
+# (all classes, latest <= as_of) cross-checked against get_shares_full and impliedSharesOutstanding (> 2% apart
+# -> CONFLICTED) x the name's OWN point-in-time diluted/basic ratio from earlier captures (period end <= 2
+# quarters before as_of, bounded [1.0, 1.12]); (3) else x1.0 BASIC_PROXY with a MANDATORY x1.044 sensitivity
+# (Nov-2026 p90 of 66 names) that is a REVIEW trigger on a hurdle flip. Never info.sharesOutstanding
+# (class-partial: ATCO-A.ST A-only 3.32bn vs 4.88bn all classes).
+SHARE_XCHECK_TOL = 0.02
+DILUTION_RATIO_BOUNDS = (1.0, 1.12)
+DILUTION_RATIO_MAX_AGE_DAYS = 183
+BASIC_PROXY_SENSITIVITY_RATIO = 1.044
+DAYS_PER_MONTH = 30.4375
 LAMBDA_SENSITIVITY = 0.38                       # literature prior - SENSITIVITY ONLY (§5.2)
 MIN_COMPLETED_FY_MARGINS = 3                    # §10.4
 PE_FIELDS = {"fwd_pe", "trailing_pe", "val_hist_current_pe", "current_pe"}
@@ -362,6 +381,102 @@ def latest_diluted_shares(rec, as_of=None):
     return {"value": v, "as_of": dd, "source": src}
 
 
+def pit_dilution_ratio(rec, as_of=None):
+    """ISA-0985: the latest (period end <= as_of) diluted/basic average-share ratio within ONE record."""
+    as_of = _date(as_of) if as_of is not None else None
+    best = None
+    for src, key in (("TTM", "income_stmt_ttm"), ("QUARTERLY", "income_stmt_quarterly"),
+                     ("ANNUAL", "income_stmt_annual")):
+        for dd, c in _not_after(rec.get(key) or {}, as_of).items():
+            dv, bv = _num((c or {}).get("Diluted Average Shares")), _num((c or {}).get("Basic Average Shares"))
+            if dv and bv and dv > 0 and bv > 0:
+                k = (dd, {"TTM": 2, "QUARTERLY": 1, "ANNUAL": 0}[src])
+                if best is None or k > best[0]:
+                    best = (k, {"ratio": dv / bv, "period_end": dd, "period_source": src})
+    return best[1] if best else None
+
+
+def pit_dilution_index(root, current_month=None, as_of=None):
+    """ISA-0985: {ticker: latest PIT diluted/basic ratio} over the EARLIER captures (pit_capture_*.jsonl in root,
+    excluding current_month). Point-in-time: only periods ending <= as_of, from records captured <= as_of."""
+    import glob
+    as_d = _date(as_of) if as_of is not None else None
+    out = {}
+    for p in sorted(glob.glob(os.path.join(root, "pit_capture_*.jsonl"))):
+        mon = os.path.basename(p)[len("pit_capture_"):-len(".jsonl")]
+        if current_month and mon == current_month:
+            continue
+        try:
+            fh = open(p, encoding="utf-8")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                try:
+                    rr = json.loads(line)
+                except ValueError:
+                    continue
+                if rr.get("state") != "CAPTURED":
+                    continue
+                cap = _date(rr.get("captured_at"))
+                if as_d is not None and (cap is None or cap > as_d):
+                    continue
+                pr = pit_dilution_ratio(rr, as_of=as_d)
+                if not pr:
+                    continue
+                pr = dict(pr, capture_month=mon, captured_at=rr.get("captured_at"))
+                cur = out.get(rr.get("ticker"))
+                if cur is None or (pr["period_end"], str(pr["captured_at"])) >= (cur["period_end"], str(cur["captured_at"])):
+                    out[rr.get("ticker")] = pr
+    return out
+
+
+def share_basis(rec, as_of=None):
+    """ISA-0985 share-source ladder -> {state, value, as_of, source, ...}. Never info.sharesOutstanding."""
+    dil = latest_diluted_shares(rec, as_of=as_of)
+    if dil:
+        return dict(dil, state=VALID, ladder_step=1)
+    as_d = _date(as_of) if as_of is not None else None
+    obs = []
+    for src, key in (("BS_QUARTERLY", "balance_sheet_quarterly"), ("BS_ANNUAL", "balance_sheet_annual")):
+        for dd, c in _not_after(rec.get(key) or {}, as_d).items():
+            v = _num((c or {}).get("Ordinary Shares Number"))
+            if v and v > 0:
+                obs.append((dd, 1 if src == "BS_QUARTERLY" else 0, src, v))
+    if not obs:
+        return {"state": MISSING, "why": "no diluted share observation and no balance-sheet ordinary share count "
+                                         "(info.sharesOutstanding is never used - class-partial, ISA-0985)"}
+    dd, _, bsrc, basic = max(obs)
+    info = rec.get("info") or {}
+    xc = {}
+    sf = rec.get("shares_full") or {}
+    sfv, sfd = _num(sf.get("value")), _d(sf.get("as_of"))
+    if sfv and sfv > 0 and (as_d is None or sfd is None or sfd <= as_d):
+        xc["shares_full"] = sfv
+    imp = _num(info.get("impliedSharesOutstanding"))
+    if imp and imp > 0:
+        xc["impliedSharesOutstanding"] = imp
+    dev = {k: round(100.0 * (v / basic - 1.0), 3) for k, v in xc.items()}
+    base = {"basic": basic, "basic_as_of": dd, "basic_source": bsrc, "cross_check": dev or "UNAVAILABLE"}
+    bad = {k: x for k, x in dev.items() if abs(x) > 100.0 * SHARE_XCHECK_TOL}
+    if bad:
+        return dict(base, state=CONFLICTED,
+                    why="balance-sheet ordinary shares %.0f (%s) disagree with %s by > %.0f%% - share basis "
+                        "CONFLICTED (class or ADR-unit mismatch?) (ISA-0985)" % (basic, dd, bad, 100 * SHARE_XCHECK_TOL))
+    pr = rec.get("_pit_dilution") or pit_dilution_ratio(rec, as_of=as_d)
+    pe = _d((pr or {}).get("period_end"))
+    if pr and pe is not None and (as_d is None or 0 <= (as_d - pe).days <= DILUTION_RATIO_MAX_AGE_DAYS):
+        raw = float(pr["ratio"])
+        rt = min(max(raw, DILUTION_RATIO_BOUNDS[0]), DILUTION_RATIO_BOUNDS[1])
+        return dict(base, state=VALID, ladder_step=2, source="BASIC_X_PIT_DILUTION_RATIO", value=basic * rt,
+                    as_of=dd, ratio=rt, ratio_raw=raw, ratio_bounded=(rt != raw), ratio_period_end=pr.get("period_end"),
+                    ratio_capture=pr.get("capture_month"), ratio_captured_at=pr.get("captured_at"))
+    return dict(base, state=VALID, ladder_step=3, source="BASIC_PROXY", value=basic, as_of=dd, ratio=1.0,
+                ratio_note=("no own PIT dilution ratio" if not pr else "own PIT ratio period %s older than %d days"
+                            % (pr.get("period_end"), DILUTION_RATIO_MAX_AGE_DAYS)),
+                mandatory_sensitivity_ratio=BASIC_PROXY_SENSITIVITY_RATIO)
+
+
 def _stmt_rows(tbl, row):
     """[(date, value)] newest first for one statement row."""
     out = []
@@ -401,13 +516,23 @@ def ev_components(rec, as_of, *, p0=None, fx=None):
     r0, r1 = r0 * eb["factor"], r1 * eb["factor"]
     c.update(NTM_REV=w0 * r0 + (1.0 - w0) * r1, w0=round(w0, 4), fy0_end=str(fy0_end),
              REV_FY0=r0, REV_FY1=r1)                 # B09-R06: the blend's parts, for FY1-only variants
+    # ISA-0984: the growth ratio must cover the declared 12 months, not 12 + (TTM age) months.
+    _end, _asof = _d((c.get("ttm") or {}).get("end")), _date(as_of)
+    if _end is None or _asof is None:
+        return c, MISSING, "TTM end date or as_of unknown - the growth horizon cannot be aligned (ISA-0984)"
+    _age = max(0, (_asof - _end).days) / DAYS_PER_MONTH
+    _g = c["NTM_REV"] / ttm_r
+    _g12 = _g ** (12.0 / (12.0 + _age)) if EV_GROWTH_HORIZON_ALIGNED else _g
+    c.update(TTM_AGE_MONTHS=round(_age, 3), G_UNADJUSTED=_g, G_ALIGNED=_g12, NTM_REV_ALIGNED=ttm_r * _g12,
+             growth_basis=("G12_ALIGNED (ISA-0984)" if EV_GROWTH_HORIZON_ALIGNED else "UNALIGNED (HV-1.2 rollback)"))
     td, tc = _num(info.get("totalDebt")), _num(info.get("totalCash"))
     if td is None or tc is None:
         return c, MISSING, "current net debt (totalDebt/totalCash) missing"
     c["ND"] = td - tc                                           # reporting currency, MRQ (stock)
-    sh = latest_diluted_shares(rec, as_of=as_of)
-    if not sh:
-        return c, MISSING, "no diluted share observation (basic count is a different quantity)"
+    sh = share_basis(rec, as_of=as_of)                          # ISA-0985 typed ladder
+    c["share_basis"] = {k: v for k, v in sh.items() if k not in ("state", "why")}
+    if sh["state"] != VALID:
+        return c, sh["state"], sh.get("why")
     c["SHARES"], c["shares_asof"], c["shares_source"] = sh["value"], sh["as_of"], sh["source"]
     cb = currency_basis(rec, fx)
     c["currency"] = cb
@@ -436,7 +561,7 @@ def ev_value(c, r, *, margin=None, nd=None, shares=None):
     """-> (terminal price in the QUOTE-MAJOR currency, state, why). Valued in the reporting
     currency and translated back at spot-flat."""
     m = c["TTM_EBITDA"] / c["TTM_REV"] if margin is None else margin
-    ebitda_t = c["NTM_REV"] * m
+    ebitda_t = c.get("NTM_REV_ALIGNED", c["NTM_REV"]) * m       # ISA-0984: horizon-aligned revenue
     if ebitda_t <= 0:
         return None, NDQ, "terminal EBITDA not positive"
     eq_t = ebitda_t * c["M0"] * (1.0 + r) - (c["ND"] if nd is None else nd)
@@ -483,7 +608,13 @@ def ev_route(rec, r, as_of, *, p0=None, hurdle_pct=None, fx=None):
         sens.append({"name": "diluted_shares_fy_cagr", "er_pct": (_wealth(pt, c["p0_major"], div) if pt else None), "state": s2})
     for s_ in sens:
         s_["flips_hurdle"] = (s_["er_pct"] is None) or ((s_["er_pct"] >= h) != (base >= h))
-    return dict(out, state=VALID, er_pct=base, P_T=round(p_t, 4), sensitivities=sens,
+    msens = []                                                  # ISA-0985: REVIEW on a flip under EVERY stress policy
+    if c.get("shares_source") == "BASIC_PROXY":
+        pt, s2, _ = ev_value(c, r, shares=c["SHARES"] * BASIC_PROXY_SENSITIVITY_RATIO)
+        e2 = _wealth(pt, c["p0_major"], div) if pt is not None else None
+        msens.append({"name": "basic_proxy_dilution_p90_x%s" % BASIC_PROXY_SENSITIVITY_RATIO, "er_pct": e2, "state": s2,
+                      "flips_hurdle": (e2 is None) or ((e2 >= h) != (base >= h))})
+    return dict(out, state=VALID, er_pct=base, P_T=round(p_t, 4), sensitivities=sens, mandatory_sensitivities=msens,
                 mandatory_sensitivity_missing=mandatory_missing, dividend_state=dstate,
                 dividend_lower_bound=(dstate not in ("PRESENT", "ZERO")))
 
@@ -559,6 +690,9 @@ def case(rec, *, as_of, hurdle_pct=None, event_state=None, max_age_days=None, fx
             if s_["flips_hurdle"]:
                 tag = "SENSITIVITY_FLIP:%s(%s)" % (s_["name"], s_["er_pct"])
                 (out["stress_flags"] if stress_policy == "INFORMATIONAL" else trig).append(tag)
+        for s_ in auth.get("mandatory_sensitivities") or []:      # ISA-0985: never demoted to a stress flag
+            if s_["flips_hurdle"]:
+                trig.append("MANDATORY_SENSITIVITY_FLIP:%s(%s)" % (s_["name"], s_["er_pct"]))
         for m in auth.get("mandatory_sensitivity_missing") or []:
             trig.append("MANDATORY_SENSITIVITY_MISSING:%s" % m)
         if cross.get("state") == VALID and (cross["er_pct"] >= h) != (er_local >= h):
@@ -789,6 +923,14 @@ def shadow_month(month_label, *, root=None, as_of=None, hurdle_pct=None, records
                     latest[rr["ticker"]] = rr               # last vintage wins (append-only file)
             records = list(latest.values())
         as_of = as_of or datetime.date.today().isoformat()
+        # ISA-0985: each name's OWN point-in-time diluted/basic ratio from the earlier captures (fail-soft)
+        try:
+            _dix = pit_dilution_index(root, current_month=month_label, as_of=as_of)
+        except Exception:                                               # noqa: BLE001
+            _dix = {}
+        for _r in records:
+            if _r.get("_pit_dilution") is None and _dix.get(_r.get("ticker")):
+                _r["_pit_dilution"] = _dix[_r.get("ticker")]
         ttm_note = attach_provider_ttm(records) if fetch_ttm else {"attached": 0, "skipped": True}
         # ⚑ OFFLINE BY DEFAULT: Step 8h runs inside the orchestrator. FX comes ONLY from the ECB PIT
         #   artefact fx_pit_[month].json written by Step 6f (ecb_fx.produce). Absent / failed / stale /
@@ -805,7 +947,14 @@ def shadow_month(month_label, *, root=None, as_of=None, hurdle_pct=None, records
         cases = [case(r, as_of=as_of, hurdle_pct=hurdle_pct, fx=fxb.get("fx"), fx_vol=fxb.get("fx_vol"),
                       stress_policy=stress_policy) for r in records]
         cmp_ = compare(cases)
+        _srcs = {}
+        for _k in cases:
+            for _rt in ("authoritative", "cross_check"):
+                _s = ((_k.get(_rt) or {}).get("inputs") or {}).get("shares_source")
+                if _s and _k.get("route") == "EV" and _rt == "authoritative":
+                    _srcs[_s] = _srcs.get(_s, 0) + 1
         doc = {"_meta": {"month": month_label, "as_of": as_of, "method_id": method_id(),
+                         "ev_share_sources": _srcs, "pit_dilution_ratios": len(_dix),
                          "method_version": HV_METHOD_VERSION, "mode": "SHADOW", "capital_authority": False,
                          "authority_role": HV_AUTHORITY_ROLE,
                          "fx_inputs": fxb, "stress_policy": stress_policy, "provider_ttm": ttm_note,
@@ -822,12 +971,18 @@ def shadow_month(month_label, *, root=None, as_of=None, hurdle_pct=None, records
 
 
 # ─────────────────────────────────────────────────────────── selftest ─────────────
+# ISA-0984: the base fixture's TTM ends ON the selftest as_of (age 0), so every HV-1.2 number below is unchanged by
+# design; AGED_QDATES (TTM to 30-Jun, as_of 24-Sep = 86 days) drives the horizon-alignment MUST-FIRE.
+QDATES = ("2026-09-24", "2026-06-24", "2026-03-24", "2025-12-24")
+AGED_QDATES = ("2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30")
+
+
 def _fx(**kw):
     """A fully specified synthetic PIT record (P0 100, EPS 5 -> 6, revenue 1000 -> 1200, 20% TTM
     margin, net debt 100, 10 diluted shares, dividend 2.0, FY0 ends 31-Dec-2026)."""
     ep = lambda d: (datetime.datetime.fromisoformat(d) - datetime.datetime(1970, 1, 1)).total_seconds()
     q = {d: {"EBITDA": 50.0, "Total Revenue": 250.0, "Diluted Average Shares": 10.0}
-         for d in ("2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30")}
+         for d in QDATES}
     a = {d: {"EBITDA": 200.0, "Total Revenue": 1000.0, "Diluted Average Shares": 10.0}
          for d in ("2025-12-31", "2024-12-31", "2023-12-31")}
     r = {"ticker": "FX", "captured_at": "2026-09-24T08:00:00", "fingerprint": "fp",
@@ -881,8 +1036,21 @@ def _selftest(verbose: bool = True) -> int:
        len(set(ers.values())) == 1, ers)
     evd = dict(_fx()["scored"], er_multiple_field="ev_ebitda")
     ev = C(_fx(scored=evd))
-    ok("F6 POSITIVE: clean EV/EBITDA case (same-definition TTM margin and M0) is VALID at 18.09% (w0 = 98/365)",
+    ok("F6 POSITIVE: clean EV/EBITDA case (same-definition TTM margin and M0, TTM current: age 0) is VALID at 18.09% (w0 = 98/365)",
        ev["state"] == VALID and ev["route"] == "EV" and abs(ev["er_pct"] - 18.09) < 0.02, ev.get("er_pct"))
+    _i6 = (ev.get("authoritative") or {}).get("inputs") or {}
+    ok("ISA-0984 NEGATIVE CONTROL: a TTM ending ON as_of (age 0) leaves the growth ratio unchanged",
+       _i6.get("TTM_AGE_MONTHS") == 0 and _i6.get("G_ALIGNED") == _i6.get("G_UNADJUSTED"), _i6)
+    _aq = {d: {"EBITDA": 50.0, "Total Revenue": 250.0, "Diluted Average Shares": 10.0} for d in AGED_QDATES}
+    _ea = C(_fx(scored=evd, income_stmt_quarterly=_aq))
+    _ia = (_ea.get("authoritative") or {}).get("inputs") or {}
+    _ga = (_ia.get("NTM_REV", 0) / 1000.0) ** (12.0 / (12.0 + 86 / DAYS_PER_MONTH))
+    _era = round(100.0 * (((1100.0 * _ga) - 100.0) / 10.0 + 2.0) / 100.0 - 100.0, 2)
+    ok("ISA-0984 MUST-FIRE: a TTM 86 days old (30-Jun vs 24-Sep) is aligned to 12 months - the EV central falls from "
+       "18.09%% to the closed form, and age / unadjusted / aligned growth are recorded" % (),
+       abs(_ea.get("er_pct", 99) - _era) < 0.02 and _ea["er_pct"] < 18.0
+       and abs(_ia.get("TTM_AGE_MONTHS", 0) - 86 / DAYS_PER_MONTH) < 0.01 and _ia.get("G_ALIGNED", 9) < _ia.get("G_UNADJUSTED", 0),
+       (_ea.get("er_pct"), _era, _ia.get("TTM_AGE_MONTHS")))
     hist = dict(_fx()["income_stmt_annual"])
     hist["2023-12-31"] = dict(hist["2023-12-31"], **{"Diluted Average Shares": 5.0})
     ev_sh = C(_fx(scored=evd, income_stmt_annual=hist))
@@ -1022,7 +1190,7 @@ def _selftest(verbose: bool = True) -> int:
     ok("ISA-0747: FY + YTD - prior YTD (Clarkson 631.4 + 413.5 - 297.8 = 747.1)",
        abs(ttm_from_ytd(631.4, 413.5, 297.8) - 747.1) < 1e-9 and ttm_from_ytd(1.0, None, 1.0) is None)
     semi = _fx(scored=evd, income_stmt_quarterly={},
-               income_stmt_ttm={"2026-06-30": {"EBITDA": 200.0, "Total Revenue": 1000.0, "Diluted Average Shares": 10.0}})
+               income_stmt_ttm={"2026-09-24": {"EBITDA": 200.0, "Total Revenue": 1000.0, "Diluted Average Shares": 10.0}})
     sv = C(semi)
     ok("ISA-0747 MUST-FIRE: a half-yearly reporter with NO quarters uses the validated provider TTM -> VALID (was MISSING)",
        sv["state"] == VALID and sv["authoritative"]["inputs"]["ttm"]["source"] == "PROVIDER_TTM", sv.get("why"))
@@ -1043,7 +1211,7 @@ def _selftest(verbose: bool = True) -> int:
     ok("ISA-0747 MUST-FIRE: interim periods of different length never combine -> MISSING",
        flow_ttm(_fx(income_stmt_quarterly={}, income_stmt_interim=bad))["state"] == MISSING)
     ok("ISA-0747: diluted shares are a STOCK measure - the latest valid observation, never a TTM formula",
-       latest_diluted_shares(_fx(income_stmt_ttm={"2026-06-30": {"Diluted Average Shares": 11.0}}))["value"] == 11.0)
+       latest_diluted_shares(_fx(income_stmt_ttm={"2026-09-24": {"Diluted Average Shares": 11.0}}))["value"] == 11.0)
     # ── stress-policy comparison (SHADOW only; production default GATE unchanged) ────────────
     m8i = C(_fx(scored=evd, income_stmt_annual=lowm), stress_policy="INFORMATIONAL")
     ok("STRESS POLICY: under INFORMATIONAL the FY-low flip is recorded as downside information and the "
@@ -1057,6 +1225,56 @@ def _selftest(verbose: bool = True) -> int:
        dis["state"] == REVIEW and dis["route_record"]["hurdle_sign_disagreement"] is True
        and dis["route_record"]["route_disagreement_pp"] is not None and dis["route_record"]["review_state"] == REVIEW,
        dis.get("route_record"))
+    # ── ISA-0985 share-source ladder ──
+    _nod = lambda t: {d: {k: v for k, v in (c or {}).items() if k != "Diluted Average Shares"} for d, c in t.items()}
+    _q0, _a0 = _nod(_fx()["income_stmt_quarterly"]), _nod(_fx()["income_stmt_annual"])
+    _bsq = {"2026-09-24": {"Ordinary Shares Number": 9.8}, "2026-06-24": {"Ordinary Shares Number": 9.9}}
+    _pd = {"ratio": 1.0204081632653061, "period_end": "2026-06-24", "capture_month": "aug_2026", "captured_at": "2026-08-01"}
+    _cls = dict(_fx()["info"], sharesOutstanding=4.9, impliedSharesOutstanding=9.8)
+    _k2 = C(_fx(scored=evd, income_stmt_quarterly=_q0, income_stmt_annual=_a0, balance_sheet_quarterly=_bsq,
+                info=_cls, _pit_dilution=_pd, shares_full={"as_of": "2026-09-20", "value": 9.81}))
+    _i2 = ((_k2.get("authoritative") or {}).get("inputs") or {})
+    ok("ISA-0985 MUST-FIRE: no diluted row -> balance-sheet shares x own PIT ratio is VALID (10.0 = 9.8 x 1.0204), "
+       "typed BASIC_X_PIT_DILUTION_RATIO; the class-partial info.sharesOutstanding (4.9) is ignored",
+       _k2["state"] in (VALID, REVIEW) and _i2.get("shares_source") == "BASIC_X_PIT_DILUTION_RATIO"
+       and abs(_i2.get("SHARES", 0) - 10.0) < 1e-9 and abs(_k2.get("er_pct", 0) - ev["er_pct"]) < 0.01, (_k2.get("state"), _i2.get("share_basis")))
+    _k3 = C(_fx(scored=evd, income_stmt_quarterly=_q0, income_stmt_annual=_a0, balance_sheet_quarterly=_bsq))
+    _a3 = _k3.get("authoritative") or {}
+    _m3 = (_a3.get("mandatory_sensitivities") or [{}])[0]
+    ok("ISA-0985 MUST-FIRE: no own PIT ratio -> x1.0 BASIC_PROXY with the mandatory x1.044 sensitivity recorded",
+       (_a3.get("inputs") or {}).get("shares_source") == "BASIC_PROXY" and abs((_a3.get("inputs") or {}).get("SHARES", 0) - 9.8) < 1e-9
+       and _m3.get("name", "").startswith("basic_proxy_dilution_p90") and _m3.get("er_pct") is not None
+       and _m3["er_pct"] < _k3["er_pct"], (_a3.get("inputs") or {}).get("share_basis"))
+    _hf = round((_m3.get("er_pct", 0) + _k3.get("er_pct", 0)) / 2.0, 3)
+    _k3f = case(_fx(scored=evd, income_stmt_quarterly=_q0, income_stmt_annual=_a0, balance_sheet_quarterly=_bsq),
+                as_of=A, hurdle_pct=_hf, stress_policy="INFORMATIONAL")
+    ok("ISA-0985 MUST-FIRE: a BASIC_PROXY sensitivity that flips the hurdle is a REVIEW trigger even under INFORMATIONAL",
+       _k3f["state"] == REVIEW and any(t.startswith("MANDATORY_SENSITIVITY_FLIP:basic_proxy") for t in _k3f["triggers"]), _k3f.get("triggers"))
+    _old = dict(_pd, period_end="2026-01-31")
+    ok("ISA-0985: an own PIT ratio older than 2 quarters is not used -> BASIC_PROXY",
+       ((C(_fx(scored=evd, income_stmt_quarterly=_q0, income_stmt_annual=_a0, balance_sheet_quarterly=_bsq,
+               _pit_dilution=_old)).get("authoritative") or {}).get("inputs") or {}).get("shares_source") == "BASIC_PROXY")
+    _big = share_basis(_fx(income_stmt_quarterly=_q0, income_stmt_annual=_a0, balance_sheet_quarterly=_bsq,
+                           _pit_dilution=dict(_pd, ratio=1.30)), as_of=A)
+    ok("ISA-0985: the PIT ratio is bounded to [1.0, 1.12] and the raw value is recorded",
+       _big["ratio"] == 1.12 and _big["ratio_raw"] == 1.30 and _big["ratio_bounded"] is True, _big)
+    _k4 = C(_fx(scored=evd, income_stmt_quarterly=_q0, income_stmt_annual=_a0, balance_sheet_quarterly=_bsq,
+                info=dict(_fx()["info"], impliedSharesOutstanding=0.392)))
+    ok("ISA-0985 MUST-FIRE: balance-sheet count > 2% from impliedSharesOutstanding (ADR-unit / class mismatch) -> CONFLICTED",
+       _k4["state"] == CONFLICTED and "CONFLICTED" in (_k4.get("why") or ""), (_k4.get("state"), _k4.get("why")))
+    _k5 = C(_fx(scored=evd, balance_sheet_quarterly=_bsq, _pit_dilution=dict(_pd, ratio=1.11),
+                info=dict(_fx()["info"], impliedSharesOutstanding=3.0)))
+    ok("ISA-0985 NEGATIVE CONTROL: a diluted statement row present -> unchanged value, source and E[r] (ladder step 1)",
+       _k5.get("er_pct") == ev["er_pct"] and ((_k5.get("authoritative") or {}).get("inputs") or {}).get("shares_source") == "QUARTERLY"
+       and not (_k5.get("authoritative") or {}).get("mandatory_sensitivities"), (_k5.get("er_pct"), _k5.get("state")))
+    _k6 = C(_fx(scored=evd, income_stmt_quarterly=_q0, income_stmt_annual=_a0, info=_cls))
+    ok("ISA-0985 NEGATIVE CONTROL: no shares anywhere (only class-partial info.sharesOutstanding) -> MISSING",
+       _k6["state"] == MISSING and "sharesOutstanding is never used" in (_k6.get("why") or ""), _k6.get("why"))
+    _pr = pit_dilution_ratio({"income_stmt_quarterly": {"2026-06-30": {"Diluted Average Shares": 10.4, "Basic Average Shares": 10.0},
+                                                        "2026-09-30": {"Diluted Average Shares": 11.0, "Basic Average Shares": 10.0}}},
+                             as_of="2026-09-24")
+    ok("ISA-0985: the PIT ratio is point-in-time (a period after as_of is never used)",
+       _pr and abs(_pr["ratio"] - 1.04) < 1e-9 and _pr["period_end"] == "2026-06-30", _pr)
     cmp_ = compare([base, dis, ev])
     ok("F18 golden comparison is LABELLED METHOD_CHANGED and names its repaired-additive comparator",
        "METHOD_CHANGED" in cmp_["label"] and "0745" in cmp_["comparator"] and cmp_["n"] == 3)
@@ -1071,7 +1289,7 @@ def _selftest(verbose: bool = True) -> int:
                           fx_bundle={"fx": {}, "fx_vol": {}})
         _r = [_fx(income_stmt_quarterly={}, scored=evd)]
         _note = attach_provider_ttm(_r, fetch=lambda t: __import__("pandas").DataFrame(
-            [[200.0], [1000.0]], index=["EBITDA", "Total Revenue"], columns=__import__("pandas").to_datetime(["2026-06-30"])))
+            [[200.0], [1000.0]], index=["EBITDA", "Total Revenue"], columns=__import__("pandas").to_datetime(["2026-09-24"])))
         ok("ISA-0747: Step 8h attaches the provider TTM to a record that lacks it (fail-soft, bounded)",
            _note["attached"] == 1 and C(_r[0])["state"] == VALID)
         ok("ISA-0747 NEGATIVE CONTROL: a failing provider call attaches nothing and never raises",

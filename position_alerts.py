@@ -641,6 +641,37 @@ def store_needs_refresh(snapshot_newest, store_as_of):
     return bool(s) and s > str(store_as_of or "")[:10]
 
 
+FRESHNESS_STATES = ("CURRENT", "STALE_BEHIND_SNAPSHOTS", "ABSENT", "NO_SNAPSHOTS", "UNREADABLE")
+SUPPORTED_REFRESH = ("python3 position_alerts.py  (re-derives the store from eps_trend_snapshots.json at today's prices); "
+                     "the monthly pre-run Step 9b.5 re-derives it automatically before every review")
+
+
+def store_freshness(out_path="position_alerts.json", snapshots_path="eps_trend_snapshots.json"):
+    """⚑ ISA-0881 (02-Dec-2026, Raj: 'Consumer states freshness'). The weekly EPS task writes snapshots only (since
+    ISA-TL-1, 11-Oct); the store is re-derived by the pre-run before each review. A reader BETWEEN reviews therefore
+    states the store's freshness against the snapshots and names the supported refresh - never presents a store
+    older than the newest snapshot as current. -> {state, store_as_of, snapshot_newest, supported_refresh, owner}."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('position_alerts', 'store_freshness')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks a freshness read
+        pass
+    out = {"store_as_of": None, "snapshot_newest": None, "supported_refresh": SUPPORTED_REFRESH, "owner": "ISA-0881"}
+    try:
+        if not os.path.exists(snapshots_path):
+            return dict(out, state="NO_SNAPSHOTS", why="no eps_trend snapshot store - nothing to derive alerts from")
+        out["snapshot_newest"] = newest_snapshot_date(json.load(open(snapshots_path, encoding="utf-8"))) or None
+        if not os.path.exists(out_path):
+            return dict(out, state="ABSENT", why="no alert store - run the supported refresh")
+        out["store_as_of"] = str((json.load(open(out_path, encoding="utf-8")) or {}).get("as_of_date") or "")[:10] or None
+    except (OSError, ValueError) as exc:
+        return dict(out, state="UNREADABLE", why="%s: %s" % (type(exc).__name__, str(exc)[:160]))
+    if store_needs_refresh(out["snapshot_newest"], out["store_as_of"]):
+        return dict(out, state="STALE_BEHIND_SNAPSHOTS",
+                    why="alert store as of %s predates the newest snapshot %s - read it as historical context only"
+                        % (out["store_as_of"], out["snapshot_newest"]))
+    return dict(out, state="CURRENT", why="alert store reflects the newest snapshot")
+
 def prefetch_closes(tickers, *, workers=8, budget_s=45.0, period="3mo"):
     """Fetch daily closes for `tickers` in parallel into one close matrix (DataFrame) within a time
     budget. Returns (frame_or_None, {ticker: reason}) - a ticker that could not be fetched in time is
@@ -708,7 +739,8 @@ def build_payload(store, held, watch, *, today, price_csv=None, asof=None, produ
         "min_hold_source": "transaction_ledger.json (first BUY; ISA-0645/0761)",
         "gain_basis": ("UNAVAILABLE - no cost-basis store is read by this CLI; in-window "
                        "winners/losers degrade to NOT_ACTIONABLE (ISA-0761)"),
-        "consumed_by": ["monthly_isa_prerun (Step 5 context)", "isa-mid-month-intelligence-brief"],
+        "consumed_by": ["monthly_isa_prerun (Step 5 context; Step 9b.5 re-derives a stale store)",
+                        "Dashboard command_centre (states store_freshness, ISA-0881)"],
         "doctrine": ("Detection only. Never an execution trigger. Alerts are context for the next "
                      "SCHEDULED review; the framework 182-day min-hold (C-1) is unaffected."),
     }
@@ -754,6 +786,8 @@ def _parser():
     ap.add_argument("--asof", default=None)
     ap.add_argument("--today", default=None)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--check-freshness", dest="check_freshness", action="store_true",
+                    help="ISA-0881: print the store's freshness vs the snapshot store and exit (writes nothing)")
     return ap
 
 
@@ -766,6 +800,9 @@ def main():
         print("WARNING (ISA-0761): ignoring retired/unknown argument(s) %s - min-hold comes from "
               "transaction_ledger.json" % _extra, file=sys.stderr)
 
+    if a.check_freshness:
+        print(json.dumps(store_freshness(a.out, a.snapshots), indent=2))
+        return 0
     if not os.path.exists(a.snapshots):
         print("NO_SNAPSHOTS %s — weekly EPS task has not written yet; nothing to evaluate." % a.snapshots)
         return 0
@@ -861,6 +898,23 @@ def _selftest(verbose: bool = True) -> int:
     ok(_x == [_retired, "x.md"] and _a.quiet is True,
        "NEGATIVE CONTROL (ISA-0761): an installed task still passing the flag is tolerated as an "
        "ignored extra, never parsed into an input: %r" % (_x,))
+    # ⚑ ISA-0881 (02-Dec-2026): the between-review reader states freshness
+    _fd = _tf.mkdtemp()
+    _sp, _ap2 = _os.path.join(_fd, "snap.json"), _os.path.join(_fd, "alerts.json")
+    _json.dump({"series": {"MU": [{"date": "2026-11-20"}, {"date": "2026-11-27"}]}}, open(_sp, "w"))
+    _json.dump({"as_of_date": "2026-10-31", "alerts": []}, open(_ap2, "w"))
+    _f = store_freshness(_ap2, _sp)
+    ok(_f["state"] == "STALE_BEHIND_SNAPSHOTS" and _f["store_as_of"] == "2026-10-31" and _f["snapshot_newest"] == "2026-11-27"
+       and "position_alerts.py" in _f["supported_refresh"],
+       "MUST-FIRE (ISA-0881): the 31-Oct store behind 27-Nov snapshots must read STALE with the supported refresh: %r" % _f)
+    _json.dump({"as_of_date": "2026-11-27", "alerts": []}, open(_ap2, "w"))
+    ok(store_freshness(_ap2, _sp)["state"] == "CURRENT", "NEGATIVE CONTROL (ISA-0881): a store at the newest snapshot is CURRENT")
+    ok(store_freshness(_os.path.join(_fd, "none.json"), _sp)["state"] == "ABSENT", "ISA-0881: an absent store is typed ABSENT")
+    ok(store_freshness(_ap2, _os.path.join(_fd, "nosnap.json"))["state"] == "NO_SNAPSHOTS", "ISA-0881: no snapshot store is typed")
+    open(_ap2, "w").write("{bad")
+    ok(store_freshness(_ap2, _sp)["state"] == "UNREADABLE", "ISA-0881: an unreadable store is typed UNREADABLE, never CURRENT")
+    _a3, _ = _parser().parse_known_args(["--check-freshness"])
+    ok(_a3.check_freshness is True, "ISA-0881: the CLI exposes --check-freshness")
     if verbose:
         print("position_alerts._selftest: %d assertions, 0 failed" % n)
     return n

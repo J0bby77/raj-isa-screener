@@ -312,6 +312,34 @@ def _f_executes_and_consumes(subject: str, root: str) -> dict:
                 if subject in (r.get("producer") or "") or subject in r["name"]
                 or (r.get("producer") or "").split(".")[0] in members]
         if not rows:
+            # ⚑ ISA-0963 (02-Dec-2026): reconcile() leaves validly RETIRED capabilities out of rows (ISA-0727), so a subject
+            #   whose only capability was retired (capital_authorisation after ISA-0954) read UNKNOWN - 'nothing declared' -
+            #   although the registry records exactly what it was and what superseded it. That is an ESTABLISHED, owned
+            #   fact: RED (ADVERSE) naming the retirement item and the superseding capability. A subject with no row at
+            #   all, retired or not, still reads UNKNOWN (negative control in the selftest).
+            try:
+                _docs963 = {c.get("id"): c for c in (cr.load(root).get("capabilities") or [])}
+            except Exception:                                           # noqa: BLE001
+                _docs963 = {}
+            _ret963 = []
+            for _x in rec.get("retired") or []:
+                _prod = (_docs963.get(_x.get("id")) or {}).get("producer") or ""
+                if subject in _prod or subject in (_x.get("name") or "") or _prod.split(".")[0] in members:
+                    _rt = _x.get("retirement") or {}
+                    _ret963.append({"id": _x.get("id"), "name": _x.get("name"), "item": _rt.get("item"),
+                                    "superseded_by": _rt.get("superseded_by"), "on": _rt.get("on")})
+            if _ret963:
+                return _field(
+                    "RED",
+                    {"scope": "subject", "subject": subject, "n_capabilities": 0, "retired": _ret963,
+                     "not_live_owners": [{"name": r["name"], "owner": r["item"], "blocked_at": "RETIRED",
+                                          "gbp_exposure": 0.0} for r in _ret963]},
+                    ("ISA-0963/ISA-0727: every capability DECLARED for subject %r is RETIRED_SUPERSEDED (%s). The subject no "
+                     "longer owns a live decision; its role lives in the superseding capability. ADVERSE (established and "
+                     "owned by the retirement item), never UNKNOWN."
+                     % (subject, "; ".join("%s -> %s by %s on %s" % (r["id"], r["superseded_by"], r["item"], r["on"])
+                                           for r in _ret963))),
+                    "capability_registry.reconcile")
             return _field(
                 UNKNOWN,
                 {"scope": "subject", "n_capabilities": 0,
@@ -507,6 +535,11 @@ def preflight(subject: str, root: str = HERE, *, scope: str = "material",
     six mandatory ones to be established; "constant" requires fields 1, 2, 5, 6, 9, 10 and 12
     where material. Skipping is a waiver (§11) recorded on the item — not a quiet omission.
     """
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('discussion_preflight', 'preflight')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks a preflight
+        pass
     if not _flag():
         return {"state": "DISABLED", "verdict": UNVERIFIED,
                 "why": "isa_policy.V2_FLAGS['discussion_preflight'] is False. DISABLED reads as "
@@ -883,6 +916,13 @@ def _selftest(verbose: bool = True) -> int:
     ok("summarise() renders the verdict and the unmet fields for a reply",
        r3["id"] in summarise(r3) and "R12.5" in summarise(r3))
 
+    # ISA-0963: a subject whose only capability is validly RETIRED reads a typed ADVERSE field, an undeclared one UNKNOWN
+    _f963 = _f_executes_and_consumes("capital_authorisation", HERE)
+    ok("ISA-0963 MUST-FIRE (real registry): capital_authorisation (retired by ISA-0954) reads RED naming its superseding capability",
+       _f963.get("state") == "RED" and any(r.get("superseded_by") for r in ((_f963.get("value") or {}).get("retired") or [])), _f963)
+    _n963 = _f_executes_and_consumes("zz_no_such_subject_963", HERE)
+    ok("ISA-0963 NEGATIVE CONTROL: a subject with no declared capability (retired or live) still reads UNKNOWN",
+       _n963.get("state") == UNKNOWN, _n963.get("state"))
     if verbose:
         print("\ndiscussion_preflight selftest: %d assertion(s), %d FAIL(s)%s"
               % (_ASSERTS[0], len(fails), (": " + ", ".join(fails)) if fails else ""))

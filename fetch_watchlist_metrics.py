@@ -160,6 +160,15 @@ def _fetch_all_for_ticker(ticker_sym: str) -> tuple[str, dict, str | None]:
                 data["ttm_income_stmt"] = tk.ttm_income_stmt
         except Exception:                                                # noqa: BLE001
             data["ttm_income_stmt"] = None
+        # ISA-0985 (02-Dec-2026): yfinance get_shares_full (all-class basic count, daily) - the cross-check for
+        # the balance-sheet share count now that Yahoo no longer publishes income-statement share rows.
+        # One extra provider call, fail-soft: a failure leaves it None and NEVER fails the ticker.
+        data["shares_full"] = None
+        try:
+            from datetime import timedelta as _td
+            data["shares_full"] = tk.get_shares_full(start=(datetime.utcnow() - _td(days=150)).date().isoformat())
+        except Exception:                                                # noqa: BLE001
+            data["shares_full"] = None
         data["_fetched_at"] = datetime.utcnow().isoformat(timespec="seconds") + "Z"
 
         # Price history (5yr for overlays)

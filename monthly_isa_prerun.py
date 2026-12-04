@@ -2396,6 +2396,11 @@ def main():
                     print("  [6] PIT capture: %s/%s captured, %s fetch-failed, %s capture-failed"
                           % (_pitm.get("n_captured"), _pitm.get("n_population"),
                              _pitm.get("n_fetch_failed"), _pitm.get("n_capture_failed")))
+                    _pdr = _pitm.get("coverage_drift") or {}
+                    if _pdr.get("state") == "ALARM":     # ISA-0985: provider schema drift on a capital field
+                        warnings.append("ISA-0985 PIT COVERAGE DRIFT vs %s: %s - a capital input lost coverage "
+                                        "(provider schema change?); the horizon-value cases that need it are typed, "
+                                        "never silently filled" % (_pdr.get("prior"), "; ".join(_pdr.get("alarms") or [])))
                     if (_pitm.get("n_capture_failed") or 0) > 0:
                         warnings.append("ISA-0722 PIT CAPTURE partial: %d name(s) CAPTURE_FAILED %s"
                                         % (_pitm["n_capture_failed"],

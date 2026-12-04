@@ -23,6 +23,55 @@ except Exception:
 
 SCHEMA_VERSION = "1.0"
 
+# ⚑ ISA-0830 (02-Dec-2026, R5.12): the weekly task's runtime envelope (task_contracts.json) is measured from this ledger -
+#   one STARTED and one COMPLETE/INCOMPLETE/FAILED row per CLI snapshot call. Run metadata only: no decision reads it.
+STAGE_LEDGER_REL = os.path.join("Dashboard", "state", "eps_snapshot_stage_ledger.jsonl")
+TASK_KEY = "isa-weekly-eps-snapshot"
+STAGE = "snapshot"
+
+
+def _ledger_append(ledger_path, row) -> bool:
+    """Append one JSON row; a ledger failure never breaks the snapshot (it is reported, and the envelope then reads
+    UNMEASURED - typed absence, R4.1)."""
+    try:
+        os.makedirs(os.path.dirname(ledger_path) or ".", exist_ok=True)
+        with open(ledger_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        return True
+    except OSError as exc:
+        import sys as _sys
+        print("WARNING (ISA-0830): stage ledger not written (%s) - the envelope reads UNMEASURED for this run" % exc,
+              file=_sys.stderr)
+        return False
+
+
+def timed_snapshot(ledger_path, path, tickers, **kw) -> dict:
+    """snapshot_tickers() wrapped in the R5.12 stage rows. occurrence = the ISO week the snapshot is for."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('learning_snapshot', 'timed_snapshot')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the weekly snapshot
+        pass
+    import time as _time
+    _iso = datetime.date.today().isocalendar()
+    occ = "%s-%04d-W%02d" % (TASK_KEY, _iso[0], _iso[1])
+    base = {"task": TASK_KEY, "stage": STAGE, "occurrence": occ}
+    _ledger_append(ledger_path, dict(base, status="STARTED", at=datetime.datetime.now().isoformat(timespec="seconds")))
+    t0 = _time.monotonic()
+    try:
+        res = snapshot_tickers(path, tickers, **kw)
+    except BaseException as exc:
+        _ledger_append(ledger_path, dict(base, status="FAILED", secs=round(_time.monotonic() - t0, 1),
+                                         at=datetime.datetime.now().isoformat(timespec="seconds"),
+                                         error="%s: %s" % (type(exc).__name__, str(exc)[:160])))
+        raise
+    secs = round(_time.monotonic() - t0, 1)
+    _ledger_append(ledger_path, dict(base, status=("COMPLETE" if not res.get("remaining") else "INCOMPLETE"), secs=secs,
+                                     at=datetime.datetime.now().isoformat(timespec="seconds"),
+                                     **{k: res.get(k) for k in ("tickers", "batch", "added", "skipped_same_week", "failed", "remaining")}))
+    res["stage_secs"] = secs
+    return res
+
 
 def _today() -> str:
     return datetime.date.today().isoformat()
@@ -252,8 +301,15 @@ def main():
                     help="progress-stub path for batched/resumable runs (one bash call can't "
                          "fetch 100+ tickers before the wall-clock limit). Call repeatedly with "
                          "the SAME --tickers/--from-watchlist until output shows remaining: 0.")
+    ap.add_argument("--stage-ledger", dest="stage_ledger",
+                    default=os.path.join(os.path.dirname(os.path.abspath(__file__)), STAGE_LEDGER_REL),
+                    help="ISA-0830: R5.12 timing ledger for the weekly task's runtime envelope")
+    ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--batch-size", type=int, default=30,
                     help="tickers fetched per call when --resume-path is set (default 30)")
+    import sys as _sys
+    if "--selftest" in _sys.argv:
+        _sys.exit(_selftest())
     a = ap.parse_args()
 
     if a.trajectory:
@@ -265,9 +321,55 @@ def main():
         tickers += [t for t in _tickers_from_watchlist(a.from_watchlist) if t not in tickers]
     if not tickers:
         ap.error("provide --tickers or --from-watchlist")
-    print(json.dumps(snapshot_tickers(a.path, tickers, preflight=a.preflight,
-                                       resume_path=a.resume_path, batch_size=a.batch_size),
+    print(json.dumps(timed_snapshot(a.stage_ledger, a.path, tickers, preflight=a.preflight,
+                                     resume_path=a.resume_path, batch_size=a.batch_size),
                       indent=2))
+
+
+def _selftest() -> int:
+    """ISA-0830 R5.12: the stage ledger feeds the declared envelope (MUST-FIRE) and its absence/overrun is typed."""
+    import tempfile, sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import run_contracts as _rc
+    n = 0
+    d = tempfile.mkdtemp(prefix="ls0830_")
+    led = os.path.join(d, "ledger.jsonl")
+    global snapshot_tickers
+    _real = snapshot_tickers
+    try:
+        snapshot_tickers = lambda path, tickers, **kw: {"added": len(tickers), "skipped_same_week": 0, "failed": 0,
+                                                        "tickers": len(tickers), "batch": len(tickers), "remaining": 0}
+        r = timed_snapshot(led, os.path.join(d, "s.json"), ["MU", "AVGO"])
+        rows = [json.loads(x) for x in open(led, encoding="utf-8")]
+        assert [x["status"] for x in rows] == ["STARTED", "COMPLETE"] and rows[1]["secs"] == r["stage_secs"], rows; n += 1
+        assert rows[0]["occurrence"] == rows[1]["occurrence"] and rows[1]["task"] == TASK_KEY and rows[1]["stage"] == STAGE; n += 1
+        env = _rc.runtime_envelope(TASK_KEY, os.path.dirname(os.path.abspath(__file__)), ledger_rows=rows)
+        # MUST-FIRE: the declared envelope (task_contracts.json) is measured from these rows (pre-ISA-0830: UNDECLARED)
+        assert env["state"] == "WITHIN" and env["max_by_stage"] == {STAGE: rows[1]["secs"]}, \
+            "MUST-FIRE (ISA-0830): the declared envelope is measured from the stage rows (pre-fix UNDECLARED): %r" % env; n += 1
+        # NEGATIVE CONTROLS: no rows -> UNMEASURED; a call over the 162 s budget -> EXCEEDS (no continuation declared)
+        assert _rc.runtime_envelope(TASK_KEY, os.path.dirname(os.path.abspath(__file__)), ledger_rows=[])["state"] == "UNMEASURED", \
+            "NEGATIVE CONTROL (ISA-0830): no ledger rows must read UNMEASURED, never WITHIN"; n += 1
+        _over = [dict(rows[1], secs=175.0)]
+        assert _rc.runtime_envelope(TASK_KEY, os.path.dirname(os.path.abspath(__file__)), ledger_rows=_over)["state"] == "EXCEEDS", \
+            "NEGATIVE CONTROL (ISA-0830): a 175 s call over the 162 s budget must read EXCEEDS (no continuation declared)"; n += 1
+        def _boom(path, tickers, **kw):
+            raise RuntimeError("fetch down")
+        snapshot_tickers = _boom
+        try:
+            timed_snapshot(led, os.path.join(d, "s.json"), ["MU"]); raise AssertionError("no raise")
+        except RuntimeError:
+            pass
+        assert json.loads(open(led, encoding="utf-8").read().splitlines()[-1])["status"] == "FAILED"; n += 1
+        # a FAILED row never counts as a measured completion
+        assert _rc.runtime_envelope(TASK_KEY, os.path.dirname(os.path.abspath(__file__)),
+                                    ledger_rows=[json.loads(x) for x in open(led, encoding="utf-8")][2:])["state"] == "UNMEASURED"; n += 1
+        open(os.path.join(d, "afile"), "w").close()
+        assert _ledger_append(os.path.join(d, "afile", "x", "y.jsonl"), {}) is False; n += 1   # unwritable -> False, no raise
+    finally:
+        snapshot_tickers = _real
+    print("learning_snapshot selftest: %d assertions, 0 failed (ISA-0830 stage ledger + envelope)" % n)
+    return 0
 
 
 if __name__ == "__main__":

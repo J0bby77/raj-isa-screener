@@ -267,9 +267,14 @@ def broker_label_venue(full_name):
     """'Micron Technology Inc (NASDAQ:MU)' -> ('NASDAQ', BROKER_LABEL); else (None, UNKNOWN)."""
     import re as _re
     m = _re.search(r"\(([A-Z][A-Z ]{1,15}):[A-Z0-9.\-]+\)\s*$", str(full_name or ""))
-    if m:
+    if m and m.group(1).strip() not in ID_SCHEME_LABELS:
         return m.group(1).strip(), EXCH_BROKER
     return None, EXCH_UNKNOWN
+
+
+# ⚑ ISA-0582 (02-Dec-2026, found in the P10h parity): AJ Bell labels some non-US lines with an IDENTIFIER, not a venue
+#   ('ATLAS COPCO AB SER'A'NPV (SEDOL:BLDBN41)') - the label prefix is then a code scheme and is never a venue.
+ID_SCHEME_LABELS = frozenset({"SEDOL", "ISIN", "CUSIP", "FIGI"})
 
 
 def type_exchange(entry: dict) -> dict:
@@ -288,10 +293,103 @@ def type_exchange(entry: dict) -> dict:
     return entry
 
 
+def _sync_stock_sleeve(wl_data, port_stocks, port_data_date, promotion_log):
+    """(C) Stock-sleeve sync against broker truth -> (kept_sleeve, held_by_base). Extracted 02-Dec-2026 (ISA-0986)
+    so the identity contract is testable offline."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('update_watchlist', '_sync_stock_sleeve')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the sleeve sync
+        pass
+    # (C) Stock-sleeve sync: drop phantom holds, add un-recorded buys.
+    held_by_base = {_base_ticker(s.get("ticker", "")): s for s in port_stocks if s.get("ticker")}
+    kept_sleeve, sleeve_bases = [], set()
+    for s in wl_data.get("stock_sleeve", []):
+        b = _base_ticker(s.get("ticker", ""))
+        if b in held_by_base:
+            # ⚑ ISA-0986 (02-Dec-2026): the HELD ticker is the broker-truth canonical identity (portfolio_data,
+            #   ISA-0937 exchange-qualified: IDR.MC, ATCO-A.ST). A sleeve entry keyed by the bare base fetched a
+            #   DIFFERENT issuer (US 'IDR') or nothing ('ATCO-A'). The base only MATCHES; it never names the security.
+            _ht = str(held_by_base[b].get("ticker") or "").strip().upper()
+            if _ht and str(s.get("ticker", "")).strip().upper() != _ht:
+                promotion_log.setdefault("sleeve_ticker_canonicalised", []).append(
+                    {"from": s.get("ticker"), "to": _ht, "reason": "broker-truth canonical ticker (ISA-0986)"})
+                s = dict(s, ticker=_ht)
+            if not s.get("exchange_status"):
+                # ⚑ ISA-0582 (02-Dec-2026): a KEPT sleeve row was never typed - 4/5 LIVE rows still read the
+                #   legacy default 'NASDAQ'. The held row's broker label is the evidence; else type_exchange.
+                _was = s.get("exchange")
+                _bx, _bst = broker_label_venue(held_by_base[b].get("full_name"))
+                s = dict(s)
+                if _bx:
+                    s["exchange"], s["exchange_status"] = _bx, _bst
+                else:
+                    type_exchange(s)
+                promotion_log.setdefault("sleeve_exchange_typed", []).append(
+                    {"ticker": s.get("ticker"), "from": _was, "to": s.get("exchange"), "status": s.get("exchange_status")})
+            kept_sleeve.append(s); sleeve_bases.add(b)
+        else:
+            promotion_log["sleeve_phantom_removed"].append({
+                "ticker": s.get("ticker"), "name": s.get("name"),
+                "reason": "in stock_sleeve but absent from broker portfolio file",
+            })
+    for b, hs in held_by_base.items():
+        if b not in sleeve_bases:
+            qty = hs.get("quantity") or 0
+            cost = hs.get("cost_gbp")
+            cps = round(cost / qty, 4) if (cost and qty) else None
+            # ⚑ ISA-0582: the venue is READ from the broker label "(NASDAQ:MU)", never inferred
+            # from the currency; no label -> typed UNKNOWN.
+            exch, exch_status = broker_label_venue(hs.get("full_name"))
+            # ⚑ CARRY THE PATH ACROSS THE MOVE (ISA-0567, 02-Sep-2026). A name is deleted from
+            # the watchlist and the VCI list the moment the broker file shows it held, and this
+            # auto-added sleeve entry replaced it WITHOUT `path` or `source_pipeline`. So every
+            # position opened since the tagging was last done by hand classified as UNKNOWN —
+            # measured on the September book: COCO and QBTS, one of them a Path A name this
+            # framework itself recommended in August. `classify_holding_path` correctly refuses
+            # to read UNKNOWN as Path A (a Path B name scored on the Path A Source Score is
+            # recommended for sale every month), so both were excluded from the growth action
+            # stack and could never be considered for a top-up. The July build record already
+            # named this: "sleeve path/pipeline tagging should be set by update_watchlist when a
+            # position is opened (currently manual)".
+            # ⚑ The path is READ from the entry the name is being moved FROM, never inferred.
+            # If neither list carries one, the entry stays untagged and UNKNOWN stands — that is
+            # the honest state, and it is now NAMED in the promotion log rather than silent.
+            _prior = _prior_path_for(b, wl_data)
+            _entry = {
+                "ticker": (str(hs.get("ticker") or "").strip().upper() or b),   # ISA-0986: canonical, never the base
+                "name": hs.get("name", ""), "exchange": exch,
+                "exchange_status": exch_status,
+                "purchase_date": None, "cost_per_share_usd": None,
+                "cost_total_gbp": cost, "shares": qty,
+                "include_in_metrics_pull": True,
+                "note": (f"Auto-added from broker file {port_data_date} — "
+                         "verify purchase_date / cost basis / thesis-break conditions"),
+                "_auto_added": True,
+            }
+            if _prior:
+                _entry["path"] = _prior["path"]
+                _entry["source_pipeline"] = _prior["source_pipeline"]
+                _entry["path_basis"] = _prior["basis"]
+            else:
+                promotion_log.setdefault("sleeve_added_untagged", []).append({
+                    "ticker": b,
+                    "reason": ("no path/source_pipeline on the watchlist or VCI entry this "
+                               "holding came from, so it classifies UNKNOWN and is excluded "
+                               "from the Path-A action stack until tagged by hand (ISA-0567)")})
+            kept_sleeve.append(_entry)
+            promotion_log["sleeve_added"].append({"ticker": _entry["ticker"], "shares": qty})
+    return kept_sleeve, held_by_base
+
+
 def _selftest() -> int:
     """Offline. ISA-0582 must-fire / negative controls for the typed exchange field."""
     n = 0
     assert broker_label_venue("Micron Technology Inc (NASDAQ:MU)") == ("NASDAQ", EXCH_BROKER); n += 1
+    # MUST-FIRE (ISA-0582, 02-Dec-2026): an identifier-scheme label is not a venue (pre-fix: ('SEDOL', BROKER_LABEL))
+    assert broker_label_venue("ATLAS COPCO AB SER'A'NPV (SEDOL:BLDBN41)") == (None, EXCH_UNKNOWN); n += 1
+    # NEGATIVE CONTROL: a MIC label stays a venue
+    assert broker_label_venue("Indra Sistemas SA SHS Class -A- (XMAD:IDR)") == ("XMAD", EXCH_BROKER); n += 1
     assert broker_label_venue("Oxford Nanopore Technologies PLC (LSE:ONT)") == ("LSE", EXCH_BROKER); n += 1
     # MUST-FIRE: no label -> typed UNKNOWN, never NASDAQ, never inferred from currency
     assert broker_label_venue("Some Fund Name") == (None, EXCH_UNKNOWN); n += 1
@@ -331,6 +429,38 @@ def _selftest() -> int:
         return -1
     # no writer in this module may default a currency to USD (exact-text scan)
     assert src.count('"currency", "' + 'USD")') == 0 and src.count('or "' + 'USD"') == 0; n += 1
+    # ── ISA-0986 (02-Dec-2026): the sleeve entry carries the broker-truth canonical ticker ──
+    _ps = [{"ticker": "IDR.MC", "name": "Indra", "full_name": "Indra Sistemas SA (XMAD:IDR)", "quantity": 10, "cost_gbp": 100.0},
+           {"ticker": "ATCO-A.ST", "name": "Atlas", "full_name": "ATLAS COPCO (SEDOL:BLDBN41)", "quantity": 5, "cost_gbp": 50.0},
+           {"ticker": "MU", "name": "Micron", "full_name": "Micron Technology Inc (NASDAQ:MU)", "quantity": 7, "cost_gbp": 70.0}]
+    _wl = {"stock_sleeve": [{"ticker": "MU", "shares": 7}, {"ticker": "IDR", "_auto_added": True}], "watchlist": [], "vci_watchlist": []}
+    _pl = {"sleeve_phantom_removed": [], "sleeve_added": []}
+    _ks, _ = _sync_stock_sleeve(_wl, _ps, "2026-11-30", _pl)
+    _tk = sorted(e["ticker"] for e in _ks)
+    # MUST-FIRE: new buys keyed IDR.MC / ATCO-A.ST (pre-fix: IDR / ATCO-A); a stale bare entry is corrected and logged
+    assert _tk == ["ATCO-A.ST", "IDR.MC", "MU"], _tk; n += 1
+    assert _pl.get("sleeve_ticker_canonicalised") == [{"from": "IDR", "to": "IDR.MC", "reason": "broker-truth canonical ticker (ISA-0986)"}], _pl; n += 1
+    # NEGATIVE CONTROL: an already-canonical entry keeps its identity (no canonicalisation row); it only gains a TYPED
+    # venue from its broker label (ISA-0582)
+    assert [e for e in _ks if e["ticker"] == "MU"][0] == {"ticker": "MU", "shares": 7, "exchange": "NASDAQ",
+                                                         "exchange_status": EXCH_BROKER}; n += 1
+    # ── ISA-0582 residual (02-Dec-2026): a KEPT sleeve row's legacy untyped 'NASDAQ' never survives the sync ──
+    _ps2 = [{"ticker": "AVGO", "full_name": "Broadcom Inc (NASDAQ:AVGO)", "quantity": 1},
+            {"ticker": "COCO", "full_name": "The Vita Coco Co Inc", "quantity": 1},
+            {"ticker": "MTDR", "full_name": "Matador Resources Co (NYSE:MTDR)", "quantity": 1}]
+    _wl2 = {"stock_sleeve": [{"ticker": "AVGO", "exchange": "NASDAQ"}, {"ticker": "COCO", "exchange": "NASDAQ"},
+                             {"ticker": "MTDR", "exchange": "NYSE", "exchange_status": EXCH_BROKER}],
+            "watchlist": [], "vci_watchlist": []}
+    _pl2 = {"sleeve_phantom_removed": [], "sleeve_added": []}
+    _k2 = {e["ticker"]: e for e in _sync_stock_sleeve(_wl2, _ps2, "2026-11-30", _pl2)[0]}
+    # MUST-FIRE: labelled -> BROKER_LABEL; unlabelled legacy NASDAQ -> discarded (pre-fix: both kept 'NASDAQ' untyped)
+    assert (_k2["AVGO"]["exchange"], _k2["AVGO"]["exchange_status"]) == ("NASDAQ", EXCH_BROKER), _k2["AVGO"]; n += 1
+    assert (_k2["COCO"]["exchange"], _k2["COCO"]["exchange_status"]) == (None, EXCH_LEGACY), _k2["COCO"]; n += 1
+    # NEGATIVE CONTROL: an already-typed row is untouched and not logged
+    assert _k2["MTDR"] == {"ticker": "MTDR", "exchange": "NYSE", "exchange_status": EXCH_BROKER}; n += 1
+    assert sorted(x["ticker"] for x in _pl2["sleeve_exchange_typed"]) == ["AVGO", "COCO"], _pl2; n += 1
+    assert _wl2["stock_sleeve"][0] == {"ticker": "AVGO", "exchange": "NASDAQ"}, "the input row is not mutated in place"; n += 1
+    assert sorted(a["ticker"] for a in _pl["sleeve_added"]) == ["ATCO-A.ST"], _pl["sleeve_added"]; n += 1
     print("update_watchlist ISA-0582 selftest: %d assertions, 0 failed" % n)
     return n
 
@@ -590,63 +720,8 @@ def run(portfolio_path: str, watchlist_path: str, inv_dir: str, out_path: str,
     held_base = {_base_ticker(s.get("ticker", "")) for s in port_stocks if s.get("ticker")}
     portfolio_tickers |= held_base
 
-    # (C) Stock-sleeve sync: drop phantom holds, add un-recorded buys.
-    held_by_base = {_base_ticker(s.get("ticker", "")): s for s in port_stocks if s.get("ticker")}
-    kept_sleeve, sleeve_bases = [], set()
-    for s in wl_data.get("stock_sleeve", []):
-        b = _base_ticker(s.get("ticker", ""))
-        if b in held_by_base:
-            kept_sleeve.append(s); sleeve_bases.add(b)
-        else:
-            promotion_log["sleeve_phantom_removed"].append({
-                "ticker": s.get("ticker"), "name": s.get("name"),
-                "reason": "in stock_sleeve but absent from broker portfolio file",
-            })
-    for b, hs in held_by_base.items():
-        if b not in sleeve_bases:
-            qty = hs.get("quantity") or 0
-            cost = hs.get("cost_gbp")
-            cps = round(cost / qty, 4) if (cost and qty) else None
-            # ⚑ ISA-0582: the venue is READ from the broker label "(NASDAQ:MU)", never inferred
-            # from the currency; no label -> typed UNKNOWN.
-            exch, exch_status = broker_label_venue(hs.get("full_name"))
-            # ⚑ CARRY THE PATH ACROSS THE MOVE (ISA-0567, 02-Sep-2026). A name is deleted from
-            # the watchlist and the VCI list the moment the broker file shows it held, and this
-            # auto-added sleeve entry replaced it WITHOUT `path` or `source_pipeline`. So every
-            # position opened since the tagging was last done by hand classified as UNKNOWN —
-            # measured on the September book: COCO and QBTS, one of them a Path A name this
-            # framework itself recommended in August. `classify_holding_path` correctly refuses
-            # to read UNKNOWN as Path A (a Path B name scored on the Path A Source Score is
-            # recommended for sale every month), so both were excluded from the growth action
-            # stack and could never be considered for a top-up. The July build record already
-            # named this: "sleeve path/pipeline tagging should be set by update_watchlist when a
-            # position is opened (currently manual)".
-            # ⚑ The path is READ from the entry the name is being moved FROM, never inferred.
-            # If neither list carries one, the entry stays untagged and UNKNOWN stands — that is
-            # the honest state, and it is now NAMED in the promotion log rather than silent.
-            _prior = _prior_path_for(b, wl_data)
-            _entry = {
-                "ticker": b, "name": hs.get("name", ""), "exchange": exch,
-                "exchange_status": exch_status,
-                "purchase_date": None, "cost_per_share_usd": None,
-                "cost_total_gbp": cost, "shares": qty,
-                "include_in_metrics_pull": True,
-                "note": (f"Auto-added from broker file {port_data_date} — "
-                         "verify purchase_date / cost basis / thesis-break conditions"),
-                "_auto_added": True,
-            }
-            if _prior:
-                _entry["path"] = _prior["path"]
-                _entry["source_pipeline"] = _prior["source_pipeline"]
-                _entry["path_basis"] = _prior["basis"]
-            else:
-                promotion_log.setdefault("sleeve_added_untagged", []).append({
-                    "ticker": b,
-                    "reason": ("no path/source_pipeline on the watchlist or VCI entry this "
-                               "holding came from, so it classifies UNKNOWN and is excluded "
-                               "from the Path-A action stack until tagged by hand (ISA-0567)")})
-            kept_sleeve.append(_entry)
-            promotion_log["sleeve_added"].append({"ticker": b, "shares": qty})
+    # (C) Stock-sleeve sync: drop phantom holds, add un-recorded buys (ISA-0986: canonical held tickers).
+    kept_sleeve, held_by_base = _sync_stock_sleeve(wl_data, port_stocks, port_data_date, promotion_log)
     if port_stocks:
         wl_data["stock_sleeve"] = kept_sleeve
 

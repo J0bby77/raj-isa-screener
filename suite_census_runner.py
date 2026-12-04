@@ -60,6 +60,34 @@ META = "census_runner_meta.json"
 #   and prepare() REFUSES - typed ENVIRONMENT, never a published RED - when no candidate has room.
 CENSUS_MIN_FREE_MB = 400          # placement preference for the real tree (~110 MB copied)
 CENSUS_MARGIN_MB = 50
+# ⚑ ISA-0978 amended (P10b, 01-Dec-2026) - THE SUITES' TEMP HALF MAY LIVE OFF THE SANDBOX VOLUME. The 2x guard is
+#   tree + the suites' tempfiles/artefacts. On the Cowork host the only fast volume (/tmp) kept ~365 MB free (earlier
+#   sessions' scratch is undeletable) against a ~440 MB 2x need, so the scheduled lead census was REFUSED; the roomy
+#   off-VM folder was measured unusable (suites 10x slower, campaign 162 s against the 168 s cap even with only the
+#   temp there). /dev/shm (tmpfs, 512 MB, fresh each host call) holds the temp half: campaign part E peaked at 100 MB
+#   there and passed. Each suite runs inside one host call, so a per-call temp home is sufficient. The guard is kept,
+#   split: the tree half must fit on the sandbox volume and the temp half on the temp home; REFUSED when neither the
+#   classic 2x nor the split fits. ISA_CENSUS_TMP overrides the candidate list.
+SUITE_TMP_HOMES = ("/dev/shm",)
+
+
+def census_space_parts_mb(live: str) -> dict:
+    """{full, tree, tmp}: the classic 2x need, the tree half (+ margin) and the suites' temp half (MB)."""
+    full = census_space_needed_mb(live)
+    half = (full - CENSUS_MARGIN_MB) / 2.0
+    return {"full": full, "tree": half + CENSUS_MARGIN_MB, "tmp": half}
+
+
+def suite_tmp_home(need_mb: float, homes=None, free_fn=None):
+    """The first writable temp home (ISA_CENSUS_TMP, else SUITE_TMP_HOMES) with need_mb + margin free, or None."""
+    free_fn = free_fn or _free_mb
+    env = os.environ.get("ISA_CENSUS_TMP")
+    cands = [env] if env else list(homes if homes is not None else SUITE_TMP_HOMES)
+    uid = getattr(os, "getuid", lambda: 0)()
+    for h in cands:
+        if h and os.path.isdir(h) and os.access(h, os.W_OK) and free_fn(h) >= need_mb + CENSUS_MARGIN_MB:
+            return os.path.join(h, "isa_census_tmp_%s" % uid)
+    return None
 
 
 def census_space_needed_mb(live: str) -> float:
@@ -354,13 +382,22 @@ def prepare(live: str, sandbox: str = DEFAULT_SANDBOX, deadline_ts=None) -> dict
                     _have += os.lstat(os.path.join(_dp, _f)).st_size / 1e6
                 except OSError:
                     pass
-    _room, _need = _free_mb(sandbox), census_space_needed_mb(live)
+    _room, _parts = _free_mb(sandbox), census_space_parts_mb(live)
+    _need = _parts["full"]
+    _suite_tmp_home = None
     if _room + _have < _need:
-        return {"state": "REFUSED", "environment": True,
-                "why": ("ENVIRONMENT (ISA-0786): %.0f MB free on the volume holding %s, below the %.0f MB this "
-                        "census needs (2 x tree + parent inputs + %d MB margin) - REFUSED rather than run suites "
-                        "that would fail on the disk and publish a false RED (R2.9). Set ISA_CENSUS_SANDBOX to a "
-                        "roomy path." % (_room, sandbox, _need, CENSUS_MARGIN_MB))}
+        # ISA-0978 amended: the tree half on this volume + the temp half on a roomy per-call temp home
+        _suite_tmp_home = suite_tmp_home(_parts["tmp"]) if _room + _have >= _parts["tree"] else None
+        if _suite_tmp_home is None:
+            return {"state": "REFUSED", "environment": True,
+                    "why": ("ENVIRONMENT (ISA-0786): %.0f MB free on the volume holding %s, below the %.0f MB this "
+                            "census needs (2 x tree + parent inputs + %d MB margin), and no split fits (tree half %.0f MB "
+                            "here + temp half %.0f MB on a temp home %s) - REFUSED rather than run suites that would fail "
+                            "on the disk and publish a false RED (R2.9). Set ISA_CENSUS_SANDBOX or ISA_CENSUS_TMP to a "
+                            "roomy path." % (_room, sandbox, _need, CENSUS_MARGIN_MB, _parts["tree"], _parts["tmp"],
+                                              list(SUITE_TMP_HOMES) if not os.environ.get("ISA_CENSUS_TMP")
+                                              else [os.environ.get("ISA_CENSUS_TMP")]))}
+        shutil.rmtree(_suite_tmp_home, ignore_errors=True)
     os.makedirs(sandbox, exist_ok=True)
     tree = _tree(sandbox)
 
@@ -409,6 +446,8 @@ def prepare(live: str, sandbox: str = DEFAULT_SANDBOX, deadline_ts=None) -> dict
             "build_id": v.get("build_id"), "parent_inputs_copied": _n_parent,
             "read_homes": {"homes": list(DATA_READ_HOMES), "n_files": _par["n_files"],
                            "digest": read_home_digest(live)}, **lr}
+    meta["suite_tmp"] = _suite_tmp_home              # ISA-0978 amended: None = the classic sandbox/_tmp
+    meta["space_mb"] = {"room": round(_room, 1), "have": round(_have, 1), **{k: round(v, 1) for k, v in _parts.items()}}
     _write_atomic(os.path.join(sandbox, META), meta)
     _write_atomic(os.path.join(sandbox, "live_snapshot_before.json"), wg.snapshot(live))
     return dict(meta, state="PREPARED")
@@ -472,8 +511,8 @@ def step(live: str = HERE, sandbox: str = DEFAULT_SANDBOX, budget_s: float = 150
     os.environ["ISA_SUITE_PROTECT"] = os.pathsep.join([live, os.path.dirname(live)])
     os.environ["ISA_CENSUS_KIND"] = kind
     # ISA-0786: every suite's tempfiles go to the sandbox's (roomy) volume, never the session TMPDIR.
-    _suite_tmp = os.path.join(sandbox, "_tmp")
-    os.makedirs(_suite_tmp, exist_ok=True)
+    _suite_tmp = (_read(os.path.join(sandbox, META)) or {}).get("suite_tmp") or os.path.join(sandbox, "_tmp")
+    os.makedirs(_suite_tmp, exist_ok=True)      # a per-call temp home (tmpfs) is recreated every call
     os.environ["TMPDIR"] = _suite_tmp
     import tempfile as _tf786
     _tf_old = _tf786.tempdir
@@ -846,6 +885,43 @@ def _selftest(verbose: bool = True) -> int:
             return out
         ok("ISA-0978: after the resume the sandbox tree is byte-for-byte LIVE (copy rules applied)",
            _man978(live) == _man978(_tree978), sorted(set(_man978(live)) ^ set(_man978(_tree978)))[:5])
+        # ── ISA-0978 amended: tree on a volume with room for the tree half only, temp half on a temp home ──
+        _home978 = tempfile.mkdtemp(prefix="census_tmp_home_")
+        _sb978 = sandbox + "_split"
+        with open(os.path.join(live, "s_tmp0978.py"), "w") as fh:
+            fh.write("import os, tempfile\ndef _selftest():\n    exp = os.environ.get('ISA_EXPECT_SUITE_TMP', '')\n"
+                     "    assert exp and os.path.realpath(tempfile.gettempdir()).startswith(os.path.realpath(exp)), "
+                     "(tempfile.gettempdir(), exp)\n    return 0\n")
+        sign()
+        _parts978 = census_space_parts_mb(live)
+        _saved_free978, _saved_homes978 = globals()["_free_mb"], globals()["SUITE_TMP_HOMES"]
+        _room978 = _parts978["tree"] + (_parts978["tmp"] / 2.0)        # tree half fits, the classic 2x does not
+        globals()["_free_mb"] = lambda q: (_room978 if os.path.realpath(q).startswith(os.path.realpath(_sb978)) else 10.0 ** 6)
+        try:
+            globals()["SUITE_TMP_HOMES"] = ()
+            _pr978n = prepare(live, _sb978)
+            ok("ISA-0978 NEGATIVE CONTROL: no temp home with room -> still REFUSED typed ENVIRONMENT (the guard is split, "
+               "never dropped)", _pr978n.get("state") == "REFUSED" and _pr978n.get("environment") is True, _pr978n)
+            globals()["SUITE_TMP_HOMES"] = (_home978,)
+            os.environ["ISA_EXPECT_SUITE_TMP"] = _home978
+            r, n = {"state": "PROGRESS"}, 0
+            while r["state"] == "PROGRESS" and n < 10:
+                r = step(live, _sb978, budget_s=60, kind="scheduled")
+                n += 1
+            _m978 = _read(os.path.join(_sb978, META)) or {}
+            ok("ISA-0978 MUST-FIRE: with room for the tree half only, prepare uses the temp home (META suite_tmp) and the "
+               "census publishes", r.get("state") == "PUBLISHED" and str(_m978.get("suite_tmp") or "").startswith(_home978), (r, _m978.get("suite_tmp")))
+            ok("ISA-0978 MUST-FIRE (real path): a suite asserting its TMPDIR is the temp home ran GREEN (FRESH_GREEN)",
+               r.get("census_state") == "FRESH_GREEN", r)
+        finally:
+            globals()["_free_mb"], globals()["SUITE_TMP_HOMES"] = _saved_free978, _saved_homes978
+            os.environ.pop("ISA_EXPECT_SUITE_TMP", None)
+            os.remove(os.path.join(live, "s_tmp0978.py"))
+            sign()
+            shutil.rmtree(_sb978, ignore_errors=True)
+            shutil.rmtree(_home978, ignore_errors=True)
+        ok("ISA-0978: with room for the classic 2x the temp half stays in the sandbox (META suite_tmp None)",
+           (_read(os.path.join(sandbox, META)) or {}).get("suite_tmp") is None, _read(os.path.join(sandbox, META)))
         # a data-dependent RED suite -> FRESH_RED -> REFUSED
         with open(os.path.join(live, "s_red.py"), "w") as fh:
             fh.write("import json\ndef _selftest():\n    d = json.load(open('data.json'))\n"

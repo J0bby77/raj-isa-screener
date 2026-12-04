@@ -43,7 +43,9 @@ SUITES = [("capital_decision_engine", ["capital_decision_engine.py", "--selftest
           ("checkpoint_d", ["checkpoint_d.py", "--selftest"], "checkpoint_d selftest OK"),
           ("prerun_runner", ["prerun_runner.py", "--selftest"], "prerun_runner selftest: 0 FAIL"),
           ("isa_source_cache", ["isa_source_cache.py", "--selftest"], "isa_source_cache selftest: 0 FAIL"),
-          ("campaign", ["tests_jul2026/test_capital_engine_campaign.py"], "test_capital_engine_campaign: 0 failure(s)")]
+          ("campaign", ["tests_jul2026/test_capital_engine_campaign.py", "A+F"], "test_capital_engine_campaign: 0 failure(s)")]
+# ISA-0896 (02-Dec-2026): "A+F" = exactly the campaign coverage this suite had before part A was split into census
+#   units A and F (the census runs each unit separately; acceptance keeps its coverage).
 
 
 def _store(root):
@@ -257,6 +259,11 @@ def run_suite(name: str, root: str = HERE, timeout_s: int = 170) -> dict:
 
 
 def finalize(month: str, root: str = HERE, write: bool = False) -> dict:
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('system_acceptance', 'finalize')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks acceptance
+        pass
     sys.path.insert(0, root)
     import release_gate as rg
     v = rg.verify_live(root)

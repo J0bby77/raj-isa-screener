@@ -233,7 +233,11 @@ CONFIG_FILES = ("isa_policy.py", "scoring_config.py", "target_state.json", "targ
                 # ISA-0830 (04-Oct-2026, R4.17/R4.18/R6.6): which artefacts each workflow may write, the
                 # identity keys of every external input and the declared failure scopes - an unsigned edit
                 # could let a workflow write signed state or let a failure cascade.
-                os.path.join("Dashboard", "state", "artefact_contracts.json"))
+                os.path.join("Dashboard", "state", "artefact_contracts.json"),
+                # ISA-0712 (02-Dec-2026): which modules a discussion preflight must read before an opinion is admissible,
+                #   and what ISA-0666's scoped-adverse allowance resolves through - an unsigned edit would quietly narrow
+                #   what every preflight requires. No workflow writes it (last edit 20-Sep-2026).
+                os.path.join("Dashboard", "state", "subject_areas.json"))
 
 
 # ⚑ ISA-0775 (30-Sep-2026) — A SIGNED FILE THAT THE CERTIFIED CODE REWRITES EVERY RUN.
@@ -2129,6 +2133,23 @@ def _selftest(verbose: bool = True) -> int:
     # ── ISA-0826/0828/0829/0830 · certification contract gates (each a pure function certify() consumes) ──
     ok("ISA-0830: the artefact contract is a SIGNED config file",
        os.path.join("Dashboard", "state", "artefact_contracts.json") in CONFIG_FILES)
+    # ISA-0712: subject_areas.json is signed - mutating a declared member set CHANGES the config roll (detected, not absorbed)
+    import tempfile as _tf712, shutil as _sh712
+    _t712 = _tf712.mkdtemp(prefix="rg712_")
+    try:
+        os.makedirs(os.path.join(_t712, "Dashboard", "state"))
+        _sa = os.path.join(_t712, "Dashboard", "state", "subject_areas.json")
+        with open(_sa, "w", encoding="utf-8") as fh:
+            json.dump({"areas": {"capital": {"modules": ["capital_destination", "capital_decision_engine"]}}}, fh)
+        _r0 = config_fingerprint(_t712)["files"].get(os.path.join("Dashboard", "state", "subject_areas.json"))
+        with open(_sa, "w", encoding="utf-8") as fh:
+            json.dump({"areas": {"capital": {"modules": ["capital_destination"]}}}, fh)
+        _r1 = config_fingerprint(_t712)["files"].get(os.path.join("Dashboard", "state", "subject_areas.json"))
+        ok("ISA-0712 MUST-FIRE: subject_areas.json is in the signed config fingerprint and a narrowed member set changes it",
+           os.path.join("Dashboard", "state", "subject_areas.json") in CONFIG_FILES and _r0 is not None and _r1 is not None and _r0 != _r1,
+           (_r0, _r1))
+    finally:
+        _sh712.rmtree(_t712, ignore_errors=True)
     ok("ISA-0829 MUST-FIRE (R19.3): a change contract with no analysis_authority is RED",
        gate_analysis_binding({}, HERE)["state"] == RED)
     ok("ISA-0829 MUST-FIRE: analysis not_required without a reason is RED; with one it is GREEN",

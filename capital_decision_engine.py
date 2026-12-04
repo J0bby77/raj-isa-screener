@@ -534,10 +534,12 @@ def er12_case(ticker: str, hv: Optional[dict], pit: Optional[dict], as_of: str,
                 "cushion_pct": _r(100.0 * (e1 / _eps_req - 1.0), 2) if _eps_req else None,
                 "label": "REVERSE_IMPLIED_DIAGNOSTIC (B09-R05): what the price needs, at the case's own multiple"}
     else:
-        bridge["identity"] = ("P_T = (NTM revenue x TTM margin x EV/EBITDA0 x (1+r) - frozen net debt) / "
-                              "frozen diluted shares (+ dividends); share count enters once")
+        bridge["identity"] = ("P_T = (TTM revenue x G12 x TTM margin x EV/EBITDA0 x (1+r) - frozen net debt) / "
+                              "frozen diluted shares (+ dividends); G12 = (NTM/TTM revenue)^(12/(12+TTM age months)) "
+                              "(ISA-0984); share count enters once")
+        bridge["growth_horizon"] = {k: inputs.get(k) for k in ("TTM_AGE_MONTHS", "G_UNADJUSTED", "G_ALIGNED", "growth_basis")}
         _sh, _nd, _m0 = _num(inputs.get("SHARES")), _num(inputs.get("ND")), _num(inputs.get("M0"))
-        _ntm, _te, _tr = _num(inputs.get("NTM_REV")), _num(inputs.get("TTM_EBITDA")), _num(inputs.get("TTM_REV"))
+        _ntm, _te, _tr = _num(inputs.get("NTM_REV_ALIGNED", inputs.get("NTM_REV"))), _num(inputs.get("TTM_EBITDA")), _num(inputs.get("TTM_REV"))
         _rate = _num(cur.get("rate_quote_to_rep")) or 1.0
         if all(x is not None for x in (_sh, _nd, _m0, _ntm, _te, _tr)) and p0 and _m0 > 0 and _tr > 0 and _sh > 0:
             # B09-R05 (P-C): the terminal EBITDA the price needs for the hurdle at the case's own EV/EBITDA

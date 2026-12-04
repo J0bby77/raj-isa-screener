@@ -321,6 +321,14 @@ def _semantic_breaches(item: dict) -> list:
 
     if state == "DEFERRED" and (not item.get("deferred_until") or not item.get("deferred_reason")):
         errs.append("DEFERRED requires deferred_until AND deferred_reason (K13)")
+    # ISA-0768 (02-Dec-2026): the renderer (ranked) parses deferred_until with fromisoformat - a free-text date
+    #   ('27-Sep') was accepted here and then crashed the R14.3 view check. Refused at the writer, the one home.
+    _du768 = item.get("deferred_until")
+    if _du768 is not None:
+        try:
+            datetime.strptime(str(_du768), "%Y-%m-%d")
+        except ValueError:
+            errs.append("deferred_until %r is not an ISO date YYYY-MM-DD (ISA-0768)" % (_du768,))
     if state == "BLOCKED_ON_RAJ" and not item.get("blocked_question"):
         errs.append("BLOCKED_ON_RAJ requires blocked_question")
     if state == "CLOSED_WONTFIX" and not item.get("wontfix_accepted_by"):
@@ -706,6 +714,11 @@ def _derive(item: dict) -> dict:
 
 def write(item: dict, *, allow_update: bool = False) -> dict:
     """Validate and persist. RAISES on any contract breach (R4.7)."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('isa_register', 'write')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks a register write
+        pass
     item = dict(item)
     item.setdefault("schema_version", SCHEMA_VERSION)
     item.setdefault("provenance", "captured_live")
@@ -1520,6 +1533,15 @@ def selftest(verbose: bool = True) -> int:
                 intake_trigger="raj_request", detected_by="RAJ", learning=lrn, **CS,
                 state="DEFERRED", deferred_until="2026-11-01", deferred_reason="needs 3 months of capture")
     ok(df["id"] not in [i["id"] for i in ranked(today=date(2026, 8, 12))], "DEFERRED is excluded from the ranked list")
+    # ISA-0768 MUST-FIRE: a free-text deferred_until is refused at the writer (it crashed the renderer); ISO accepted above
+    try:
+        intake("Deferred with a free-text date", record_type="RESEARCH", criticality="LOW",
+               intake_trigger="raj_request", detected_by="RAJ", learning=lrn, **CS,
+               state="DEFERRED", deferred_until="27-Sep", deferred_reason="free text")
+        _r768 = False
+    except ValueError as _e768:
+        _r768 = "ISA-0768" in str(_e768)
+    ok(_r768, "ISA-0768 MUST-FIRE: deferred_until '27-Sep' is refused at the writer, naming ISA-0768")
     bq = intake("Needs Raj", record_type="DECISION", criticality="HIGH",
                 intake_trigger="raj_request", detected_by="RAJ", learning=lrn, **CS, is_fix=False,
                 state="BLOCKED_ON_RAJ", blocked_question="B1 floor: 9% or 12%?")

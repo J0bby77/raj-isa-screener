@@ -254,12 +254,26 @@ SCHEDULED_SKILLS_ENV = "ISA_SCHEDULED_SKILLS_DIR"
 SCHEDULED_SKILLS_DEFAULT = r"C:\Users\rjoba\OneDrive\Documents\Claude\Scheduled"
 
 
+# ⚑ ISA-0981 (02-Dec-2026) - AN EXISTENCE PROBE THAT RAISES IS 'UNREACHABLE', NEVER A CRASH. After the overnight
+#   Cowork VM reset the ISA mount answers EACCES (not ENOENT) for a Windows-style name, and Python's Path.is_dir()
+#   swallows only ENOENT/ENOTDIR/EBADF/ELOOP - so the probe raised, run_surface_fingerprint failed, verify-live read
+#   ENVIRONMENT_UNKNOWN and every enforced scheduled task would have refused (REFUSED_UNTRUSTED_LIVE). Unreachable
+#   keeps its honest meaning: the surfaces are read from the mirror / canonical-loaded copy and the basis SAYS so
+#   (R6.4, ISA-0211) - it is never reported as 'executed' or as 'matches'.
+def _dir_reachable(p) -> bool:
+    try:
+        return bool(p.is_dir())
+    except OSError:
+        return False
+
+
 def scheduled_skills_dir():
-    """The directory the scheduler actually runs from, or None if unreachable from here."""
+    """The directory the scheduler actually runs from, or None if unreachable from here (ISA-0981: a probe that
+    raises is unreachable)."""
     import os
     cand = os.environ.get(SCHEDULED_SKILLS_ENV) or SCHEDULED_SKILLS_DEFAULT
     p = Path(cand)
-    return p if p.is_dir() else None
+    return p if _dir_reachable(p) else None
 
 
 def run_surface_texts(root: Path = None, with_basis: bool = False):
@@ -270,6 +284,11 @@ def run_surface_texts(root: Path = None, with_basis: bool = False):
     ISA-folder mirror otherwise. `with_basis=True` returns {label: (text, basis)} where basis is
     `executed` | `canonical_loaded` (ISA-0537: proven loaded by the thin launcher) | `mirror` - never absent, because a check that cannot say what it read is not
     evidence (R4.2)."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('framework_atlas', 'run_surface_texts')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the enumeration
+        pass
     root = root or repo_root()
     live = scheduled_skills_dir()
     out, basis, seen = {}, {}, set()
@@ -1164,6 +1183,36 @@ def selftest(verbose: bool = True) -> int:
     fpt = footprint("alpha", tmp)
     ok(fpt["dependencies_in_out"]["outbound_local_imports"] == ["beta"], "footprint records outbound deps")
     ok(fpt["atlas_run_id"], "footprint carries an atlas run id (R15.3)")
+
+    # ISA-0981 (02-Dec-2026): a probe that RAISES is unreachable, and unreachable is labelled, never 'executed'
+    class _RaisingPath:
+        def is_dir(self):
+            raise PermissionError(13, "Permission denied", r"C:\\Users\\x\\Scheduled")
+    ok(_dir_reachable(_RaisingPath()) is False, "ISA-0981 MUST-FIRE: an existence probe raising EACCES reads as unreachable, not a crash")
+    _env981 = os.environ.get(SCHEDULED_SKILLS_ENV)
+    try:
+        os.environ[SCHEDULED_SKILLS_ENV] = r"C:\Users\rjoba\OneDrive\Documents\Claude\Scheduled"
+        _d981 = scheduled_skills_dir()            # raises EACCES on the reset mount, False elsewhere - None either way
+        ok(_d981 is None or _d981.is_dir(), "ISA-0981: the Windows default path never raises out of scheduled_skills_dir()")
+        _sk = tmp / "sk981"
+        (_sk / "Skills_to_Edit" / "demo981").mkdir(parents=True)
+        (_sk / "Skills_to_Edit" / "demo981" / "SKILL.md").write_text("mirror text", encoding="utf-8")
+        os.environ[SCHEDULED_SKILLS_ENV] = str(tmp / "no_such_scheduled_dir")
+        _wb = run_surface_texts(_sk, with_basis=True)
+        ok(_wb.get("demo981") == ("mirror text", "mirror"),
+           "ISA-0981 MUST-FIRE: executed dir unreachable -> the mirror is read AND labelled 'mirror' (R6.4), got %r" % (_wb.get("demo981"),))
+        _ex = tmp / "exec981" / "demo981"
+        _ex.mkdir(parents=True)
+        (_ex / "SKILL.md").write_text("executed text", encoding="utf-8")
+        os.environ[SCHEDULED_SKILLS_ENV] = str(tmp / "exec981")
+        _wb2 = run_surface_texts(_sk, with_basis=True)
+        ok(_wb2.get("demo981") == ("executed text", "executed"),
+           "ISA-0981 NEGATIVE CONTROL: a REACHABLE executed dir is still read as 'executed', got %r" % (_wb2.get("demo981"),))
+    finally:
+        if _env981 is None:
+            os.environ.pop(SCHEDULED_SKILLS_ENV, None)
+        else:
+            os.environ[SCHEDULED_SKILLS_ENV] = _env981
 
     os.environ.pop("ISA_REGISTER_STORE", None)
     shutil.rmtree(tmp, ignore_errors=True)
