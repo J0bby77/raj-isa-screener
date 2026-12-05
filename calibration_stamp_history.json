@@ -223,6 +223,13 @@
     "schema_version": "1.0",
     "stamped_at": "2026-11-28"
   },
+  "2026-12-04|SP500": {
+    "fingerprint": "7e6fc8157576",
+    "group": "SP500",
+    "run_date": "2026-12-04",
+    "schema_version": "1.0",
+    "stamped_at": "2026-12-04"
+  },
   "_pool_exclusions": {
     "2026-08-07|SP500": {
       "approved_by": "raj",

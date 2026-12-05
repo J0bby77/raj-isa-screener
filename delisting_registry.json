@@ -11,7 +11,7 @@
       "fetch_failure",
       "UNKNOWN"
     ],
-    "updated": "2026-11-28T09:12:03+00:00"
+    "updated": "2026-12-04T09:21:03+00:00"
   },
   "names": {
     "F250-SPI|AAS.L": {
@@ -6077,6 +6077,19 @@
       "terminal_return_pct": null,
       "ticker": "CBSH"
     },
+    "NASDAQ|CDNL": {
+      "first_missing": "2026-08-14",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-07-24",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 8,
+      "status": "confirmed_gone",
+      "terminal_return_pct": null,
+      "ticker": "CDNL"
+    },
     "NASDAQ|CDW": {
       "first_missing": "2026-10-23",
       "first_seen": "2026-07-24",
@@ -7554,6 +7567,19 @@
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "GSHD"
+    },
+    "NASDAQ|GT": {
+      "first_missing": "2026-08-14",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-07-24",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 8,
+      "status": "confirmed_gone",
+      "terminal_return_pct": null,
+      "ticker": "GT"
     },
     "NASDAQ|GTX": {
       "first_missing": "2026-10-23",
@@ -9772,6 +9798,19 @@
       "terminal_return_pct": null,
       "ticker": "PCAR"
     },
+    "NASDAQ|PCTTU": {
+      "first_missing": "2026-08-14",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-07-24",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 8,
+      "status": "confirmed_gone",
+      "terminal_return_pct": null,
+      "ticker": "PCTTU"
+    },
     "NASDAQ|PCVX": {
       "first_missing": "2026-08-27",
       "first_seen": "2026-07-24",
@@ -11346,6 +11385,19 @@
       "terminal_return_pct": null,
       "ticker": "TCBI"
     },
+    "NASDAQ|TDTH": {
+      "first_missing": "2026-08-14",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-07-24",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 8,
+      "status": "confirmed_gone",
+      "terminal_return_pct": null,
+      "ticker": "TDTH"
+    },
     "NASDAQ|TEM": {
       "first_missing": "2026-10-23",
       "first_seen": "2026-07-24",
@@ -12369,11 +12421,11 @@
       "first_seen": "2026-08-07",
       "group": "SP500",
       "last_price": null,
-      "last_seen": "2026-10-02",
+      "last_seen": "2026-11-21",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 2,
+      "runs_missing": 1,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AES"
@@ -12597,7 +12649,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AVB"
@@ -12737,7 +12789,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "BLDR"
@@ -13072,7 +13124,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CTVA"
@@ -13310,7 +13362,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "EQR"
@@ -13966,8 +14018,8 @@
       "last_seen": "2026-10-17",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "KVUE"
     },
@@ -14539,7 +14591,7 @@
       "last_seen": "2026-10-02",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "PSKY"
@@ -14829,10 +14881,23 @@
       "last_seen": "2026-09-19",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "TAP"
+    },
+    "SP500|TECH": {
+      "first_missing": "2026-12-04",
+      "first_seen": "2026-08-07",
+      "group": "SP500",
+      "last_price": null,
+      "last_seen": "2026-11-21",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 1,
+      "status": "suspected_gone",
+      "terminal_return_pct": null,
+      "ticker": "TECH"
     },
     "SP500|TFC": {
       "first_missing": "2026-10-17",
@@ -14940,7 +15005,7 @@
       "last_seen": "2026-09-19",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "TTD"
@@ -15093,7 +15158,7 @@
       "last_seen": "2026-10-02",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "WBD"
