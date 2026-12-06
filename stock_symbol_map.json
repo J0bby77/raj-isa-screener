@@ -1,7 +1,7 @@
 {
  "_what": "P1.2c VERIFIED ticker->Yahoo symbol map. An entry exists ONLY where (a) an index screen, the broker, a VCI artefact, the VCI watchlist or the declared benchmark list named the ticker, AND (b) the live listing's EXCHANGE is one its declared venue permits. \u2691 A symbol match is NOT a check: a bare `ONT` returns meta.symbol 'ONT' for Onterris, Inc. The EXCHANGE is the falsifier. \u2691 REFRESHED BY THE RUN THAT CONSUMES IT (Step 5x, ISA-0577) \u2014 this file was a hand-run artefact frozen at 2026-08-28 while the universe grew every month, and 119 of 178 names (66.9%) were unmapped, unfetched and sized on A2.3's adverse 0.70. \u2691 APPEND-ONLY: an existing entry is never re-decided (R4.8). \u2691 GENERATED \u2014 never hand-edited (R14.3).",
  "built_on": "2026-08-28",
- "n_map": 245,
+ "n_map": 278,
  "n_refused": 0,
  "map": {
   "AVGO": "AVGO",
@@ -248,7 +248,40 @@
   "TECH": "TECH",
   "TOST": "TOST",
   "TSCO.L": "TSCO.L",
-  "URBN": "URBN"
+  "URBN": "URBN",
+  "ALFA.ST": "ALFA.ST",
+  "ALRM": "ALRM",
+  "APPN": "APPN",
+  "BULL": "BULL",
+  "CARL-B.CO": "CARL-B.CO",
+  "GCT": "GCT",
+  "GEV": "GEV",
+  "GNC.L": "GNC.L",
+  "GRAB": "GRAB",
+  "GSAT": "GSAT",
+  "ISRG": "ISRG",
+  "JBL": "JBL",
+  "KEX": "KEX",
+  "KLIC": "KLIC",
+  "LHX": "LHX",
+  "LONN.SW": "LONN.SW",
+  "MANH": "MANH",
+  "MCK": "MCK",
+  "NIBE-B.ST": "NIBE-B.ST",
+  "ONTO": "ONTO",
+  "OSW": "OSW",
+  "PODD": "PODD",
+  "PUIG.MC": "PUIG.MC",
+  "QLYS": "QLYS",
+  "SEZL": "SEZL",
+  "SN": "SN",
+  "SOP.PA": "SOP.PA",
+  "SY1.DE": "SY1.DE",
+  "TEN.MI": "TEN.MI",
+  "TMDX": "TMDX",
+  "TTAN": "TTAN",
+  "VCEL": "VCEL",
+  "WWD": "WWD"
  },
  "verified": [
   {
@@ -432,6 +465,18 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "ALFA.ST",
+   "currency": "SEK",
+   "exchange": "STO",
+   "expected_exchanges": [
+    "STO"
+   ],
+   "source": "constituents_history",
+   "company": "ALFA LAVAL",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "ALHC",
    "currency": "USD",
    "exchange": "NMS",
@@ -449,6 +494,25 @@
    "company": "Alignment Healthcare Inc. Common Stock",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "ALRM",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Alarm.com Holdings Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "AMAT",
@@ -586,6 +650,19 @@
    "source": "constituents_history",
    "company": "Applovin Corporation Class A Common Stock",
    "verified_by": "exchange_vs_declared_venue"
+  },
+  {
+   "ticker": "APPN",
+   "currency": "USD",
+   "exchange": "NGM",
+   "expected_exchanges": [
+    "NGM"
+   ],
+   "source": "constituents_history",
+   "company": "Appian Corporation Class A Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "scoring_venue": "NGM",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "ARGX",
@@ -857,6 +934,25 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "BULL",
+   "currency": "USD",
+   "exchange": "NCM",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Webull Corporation Class A Ordinary Shares",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "CAKE",
    "currency": "USD",
    "exchange": "NMS",
@@ -874,6 +970,18 @@
    "company": "Cheesecake Factory Incorporated (The) Common Stock",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "CARL-B.CO",
+   "currency": "DKK",
+   "exchange": "CPH",
+   "expected_exchanges": [
+    "CPH"
+   ],
+   "source": "constituents_history",
+   "company": "CARLSBERG CLASS B",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "CASY",
@@ -1628,7 +1736,7 @@
    "source": "declared alias FRO.OL -> FRO.OL (stock_price_fetch.SYMBOL_MAP)",
    "declared_alias_of": "FRO.OL",
    "verified_by": "declared_alias_exchange_verified",
-   "admitted_on": "2026-11-08"
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "FROG",
@@ -1752,6 +1860,25 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "GCT",
+   "currency": "USD",
+   "exchange": "NGM",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "GigaCloud Technology Inc Class A Ordinary Shares",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "GDWN.L",
    "currency": "GBp",
    "exchange": "LSE",
@@ -1793,6 +1920,25 @@
    "company": "GETINGE CLASS B",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-10-03"
+  },
+  {
+   "ticker": "GEV",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "GE VERNOVA INC",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "GFRD.L",
@@ -1896,6 +2042,38 @@
    "admitted_on": "2026-09-03"
   },
   {
+   "ticker": "GNC.L",
+   "currency": "GBp",
+   "exchange": "LSE",
+   "expected_exchanges": [
+    "IOB",
+    "LSE"
+   ],
+   "source": "constituents_history",
+   "company": "GREENCORE GROUP PLC",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
+   "ticker": "GRAB",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Grab Holdings Limited Class A Ordinary Shares",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "GRMN",
    "currency": "USD",
    "exchange": "NYQ",
@@ -1913,6 +2091,19 @@
    "company": "GARMIN LTD",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "GSAT",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "NMS"
+   ],
+   "source": "constituents_history",
+   "company": "Globalstar Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "scoring_venue": "NMS",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "GTT.PA",
@@ -2220,6 +2411,19 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "ISRG",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "NMS"
+   ],
+   "source": "constituents_history",
+   "company": "Intuitive Surgical Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "scoring_venue": "NMS",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "ISS.CO",
    "currency": "DKK",
    "exchange": "CPH",
@@ -2261,6 +2465,25 @@
    "source": "declared benchmark (SYMBOL_MAP)",
    "company": "comparator, not a candidate",
    "verified_by": "exchange_vs_declared_venue"
+  },
+  {
+   "ticker": "JBL",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "JABIL INC",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "JCI",
@@ -2313,6 +2536,25 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "KEX",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Kirby Corporation",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "KLAC",
    "currency": "USD",
    "exchange": "NMS",
@@ -2329,6 +2571,19 @@
    "source": "constituents_history",
    "company": "KLA Corporation Common Stock",
    "verified_by": "exchange_vs_declared_venue"
+  },
+  {
+   "ticker": "KLIC",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "NMS"
+   ],
+   "source": "constituents_history",
+   "company": "Kulicke and Soffa Industries Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "scoring_venue": "NMS",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "KLR.L",
@@ -2418,6 +2673,25 @@
    "admitted_on": "2026-09-03"
   },
   {
+   "ticker": "LHX",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "L3HARRIS TECHNOLOGIES INC",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "LIVN",
    "currency": "USD",
    "exchange": "NMS",
@@ -2454,6 +2728,19 @@
    "company": "LOCKHEED MARTIN CORP",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "LONN.SW",
+   "currency": "CHF",
+   "exchange": "EBS",
+   "expected_exchanges": [
+    "EBS",
+    "VTX"
+   ],
+   "source": "constituents_history",
+   "company": "LONZA GROUP AG",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "LOOMIS.ST",
@@ -2538,6 +2825,44 @@
    "company": "MASTERCARD INC   A",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "MANH",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Manhattan Associates Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
+   "ticker": "MCK",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "MCKESSON CORP",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "MEDP",
@@ -2860,6 +3185,18 @@
    "verified_by": "exchange_vs_declared_venue"
   },
   {
+   "ticker": "NIBE-B.ST",
+   "currency": "SEK",
+   "exchange": "STO",
+   "expected_exchanges": [
+    "STO"
+   ],
+   "source": "constituents_history",
+   "company": "NIBE INDUSTRIER CLASS B",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "NTAP",
    "currency": "USD",
    "exchange": "NMS",
@@ -3004,6 +3341,19 @@
    "verified_by": "exchange_vs_declared_venue"
   },
   {
+   "ticker": "ONTO",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "NYQ"
+   ],
+   "source": "constituents_history",
+   "company": "Onto Innovation Inc.",
+   "verified_by": "exchange_vs_declared_venue",
+   "scoring_venue": "NYQ",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "ORNBV.HE",
    "currency": "EUR",
    "exchange": "HEL",
@@ -3013,6 +3363,25 @@
    "source": "constituents_history",
    "company": "ORION CLASS B",
    "verified_by": "exchange_vs_declared_venue"
+  },
+  {
+   "ticker": "OSW",
+   "currency": "USD",
+   "exchange": "NCM",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "OneSpaWorld Holdings Limited Common Shares",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "OUST",
@@ -3141,6 +3510,25 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "PODD",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Insulet Corporation Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "PR",
    "currency": "USD",
    "exchange": "NYQ",
@@ -3191,6 +3579,18 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "PUIG.MC",
+   "currency": "EUR",
+   "exchange": "MCE",
+   "expected_exchanges": [
+    "MCE"
+   ],
+   "source": "constituents_history",
+   "company": "PUIG BRANDS SA CLASS B",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "PWR",
    "currency": "USD",
    "exchange": "NYQ",
@@ -3219,7 +3619,26 @@
    "source": "declared alias QBTS -> QBTS (stock_price_fetch.SYMBOL_MAP)",
    "declared_alias_of": "QBTS",
    "verified_by": "declared_alias_exchange_verified",
-   "admitted_on": "2026-11-08"
+   "admitted_on": "2026-12-05"
+  },
+  {
+   "ticker": "QLYS",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Qualys Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "RACE.MI",
@@ -3527,6 +3946,25 @@
    "admitted_on": "2026-10-31"
   },
   {
+   "ticker": "SEZL",
+   "currency": "USD",
+   "exchange": "NCM",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Sezzle Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "SGSN.SW",
    "currency": "CHF",
    "exchange": "EBS",
@@ -3592,6 +4030,25 @@
    "admitted_on": "2026-09-03"
   },
   {
+   "ticker": "SN",
+   "currency": "USD",
+   "exchange": "NYQ",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "SharkNinja Inc.",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "SNDK",
    "currency": "USD",
    "exchange": "NMS",
@@ -3640,6 +4097,18 @@
    "company": "Solstice Advanced Materials Inc. Common Stock",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "SOP.PA",
+   "currency": "EUR",
+   "exchange": "PAR",
+   "expected_exchanges": [
+    "PAR"
+   ],
+   "source": "constituents_history",
+   "company": "SOPRA STERIA GROUP SA",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "SPI.L",
@@ -3772,6 +4241,20 @@
    "admitted_on": "2026-10-03"
   },
   {
+   "ticker": "SY1.DE",
+   "currency": "EUR",
+   "exchange": "GER",
+   "expected_exchanges": [
+    "FRA",
+    "GER",
+    "XETRA"
+   ],
+   "source": "constituents_history",
+   "company": "SYMRISE AG",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "TCAP.L",
    "currency": "GBp",
    "exchange": "LSE",
@@ -3802,6 +4285,18 @@
    "company": "Bio-Techne Corp Common Stock",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-10-31"
+  },
+  {
+   "ticker": "TEN.MI",
+   "currency": "EUR",
+   "exchange": "MIL",
+   "expected_exchanges": [
+    "MIL"
+   ],
+   "source": "constituents_history",
+   "company": "TENARIS SA",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "TER",
@@ -3872,6 +4367,25 @@
    "admitted_on": "2026-10-03"
   },
   {
+   "ticker": "TMDX",
+   "currency": "USD",
+   "exchange": "NGM",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "TransMedics Group Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "TOST",
    "currency": "USD",
    "exchange": "NYQ",
@@ -3915,6 +4429,25 @@
    "company": "TESCO PLC",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-10-31"
+  },
+  {
+   "ticker": "TTAN",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "ServiceTitan Inc. Class A Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "TTMI",
@@ -4039,6 +4572,25 @@
    "company": "VALMET CORP",
    "verified_by": "exchange_vs_declared_venue",
    "admitted_on": "2026-09-03"
+  },
+  {
+   "ticker": "VCEL",
+   "currency": "USD",
+   "exchange": "NGM",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Vericel Corporation Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
   },
   {
    "ticker": "VEON",
@@ -4253,6 +4805,25 @@
    "verified_by": "exchange_vs_declared_venue"
   },
   {
+   "ticker": "WWD",
+   "currency": "USD",
+   "exchange": "NMS",
+   "expected_exchanges": [
+    "ASE",
+    "BTS",
+    "NCM",
+    "NGM",
+    "NMS",
+    "NYQ",
+    "NYS",
+    "PCX"
+   ],
+   "source": "constituents_history",
+   "company": "Woodward Inc. Common Stock",
+   "verified_by": "exchange_vs_declared_venue",
+   "admitted_on": "2026-12-05"
+  },
+  {
    "ticker": "XPO",
    "currency": "USD",
    "exchange": "NYQ",
@@ -4304,13 +4875,13 @@
   }
  ],
  "refused": [],
- "refreshed_on": "2026-10-31",
+ "refreshed_on": "2026-12-05",
  "alias_verification": [
   {
    "alias": "ABCL",
    "symbol": "ABCL",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "NMS"
    ],
@@ -4322,7 +4893,7 @@
    "alias": "AVGO",
    "symbol": "AVGO",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "ASE",
     "BTS",
@@ -4341,7 +4912,7 @@
    "alias": "COCO",
    "symbol": "COCO",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "ASE",
     "BTS",
@@ -4360,7 +4931,7 @@
    "alias": "FRO",
    "symbol": "FRO.OL",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "identity": {
     "listing": "FRO.OL",
     "venue": "OSL",
@@ -4388,7 +4959,7 @@
    "alias": "FRO.OL",
    "symbol": "FRO.OL",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "OSL"
    ],
@@ -4400,7 +4971,7 @@
    "alias": "IWMO.L",
    "symbol": "IWMO.L",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "IOB",
     "LSE"
@@ -4413,7 +4984,7 @@
    "alias": "MU",
    "symbol": "MU",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "ASE",
     "BTS",
@@ -4432,7 +5003,7 @@
    "alias": "ONT",
    "symbol": "ONT.L",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "IOB",
     "LSE"
@@ -4445,7 +5016,7 @@
    "alias": "ONT.L",
    "symbol": "ONT.L",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "IOB",
     "LSE"
@@ -4458,7 +5029,7 @@
    "alias": "QBTS",
    "symbol": "QBTS",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "NMS"
    ],
@@ -4470,7 +5041,7 @@
    "alias": "SWDA.L",
    "symbol": "SWDA.L",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "IOB",
     "LSE"
@@ -4483,7 +5054,7 @@
    "alias": "VUAG.L",
    "symbol": "VUAG.L",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "IOB",
     "LSE"
@@ -4496,7 +5067,7 @@
    "alias": "VWRL.L",
    "symbol": "VWRL.L",
    "declared_in": "stock_price_fetch.SYMBOL_MAP",
-   "verified_on": "2026-11-08",
+   "verified_on": "2026-12-05",
    "expected_exchanges": [
     "IOB",
     "LSE"
