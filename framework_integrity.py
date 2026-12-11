@@ -506,9 +506,10 @@ CAPITAL_PATH_MANIFEST: List[Tuple[str, str, str, str]] = [
     # --- ISA-0713 (20-Sep-2026): issuer/event evidence freshness -------------------------
     ("issuer_freshness", "coverage_verdict", "live_run",
      "CAP-issuer_evidence_coverage producer — proves every held direct stock carries a current "
-     "issuer-specific disposition before any capital decision. Pre-first-run this reports "
-     "REACHABLE_NOT_LIVE: the retrieval stage is declared on three Run Contexts and has never "
-     "executed, so the instrument distinguishes 'not yet run' from 'not instrumented'"),
+     "issuer-specific disposition before any capital decision. ISA-0713 (P10r, 06-Dec-2026): the LIVE "
+     "producer is the review session (issuer_freshness.py --write-reviews at Step 5.0, --add-review at "
+     "10.0b), bound to the open monthly-review launch receipt (bind_review_session); report() is a "
+     "re-read and is never counted"),
     ("position_sizing", "vci_size_pct", "live_run", "CAP-vci_size_pct producer (VCI binary sizing)"),
     # --- ISA-0940 (20-Nov-2026): the acquisition / fund-history producers that had no capability row ---
     ("stock_price_fetch", "run", "live_run",
@@ -534,14 +535,37 @@ CAPITAL_PATH_MANIFEST: List[Tuple[str, str, str, str]] = [
     ("funding_waterfall", "build", "live_run", "CAP-funding_waterfall_plan producer - Step 6.10e engine funding (ISA-0965, P8b step 0)"),
     ("suite_census_runner", "publish", "live_run", "CAP-suite_census_publish producer - census publication read by the capital boundary (ISA-0978, P10a step 0)"),
     ("isa_retrospective_intake", "record_findings", "live_run", "CAP-retrospective_intake_record producer - weekly 16b-2 register capture (ISA-0977, P10a step 0)"),
+    ("screener_core", "_score_ticker", "live_run", "CAP-growth_screen_scoring producer - weekly screen per-row scoring (ISA-1062, P10ac R14 step 0)"),
+    ("gate_variables", "log_gate_variables", "live_run", "CAP-gate_variable_capture producer - weekly screen gate-variable levels (ISA-1066, P10ae R16)"),
     ("framework_atlas", "run_surface_texts", "live_run", "CAP-run_surface_fingerprint producer - run-surface enumeration for verify-live/launcher (ISA-0981, P10c step 0)"),
     ("system_acceptance", "finalize", "live_run", "CAP-system_acceptance_record producer - R18.6 monthly_capital acceptance (ISA-0896, P10c step 0)"),
     ("isa_register", "write", "live_run", "CAP-item_register_write producer - the one register writer (ISA-0768, P10d step 0)"),
     ("discussion_preflight", "preflight", "live_run", "CAP-orientation_receipt producer - R12.4 orientation receipt (ISA-0963, P10d step 0)"),
     ("checkpoint_d", "_spec_json", "live_run", "CAP-checkpoint_d_spec_inputs producer - archive-aware spec inputs (ISA-0917, P10h step 0)"),
+    ("checkpoint_d", "validate_checkpoint_d", "live_run",
+     "CAP-checkpoint_d_gate producer - the Step-10 BLOCKING Checkpoint-D gate, run in the REVIEW session (checkpoint_d.main), "
+     "bound to the open monthly-review launch receipt (ISA-0969, P10w); the Saturday pre-run never runs it, so a pre-run "
+     "reconcile before that month's review reads it NOT_EXECUTED by construction"),
+    ("capital_destination", "judgement_pass", "live_run",
+     "ISA-0698 judgement pass (Step 10 --judgement-pass CLI, review session; ISA-0969 P10w) - re-runs the router with the "
+     "refusals of the judgement record; bound to the open monthly-review launch receipt"),
     ("update_watchlist", "_sync_stock_sleeve", "live_run", "CAP-watchlist_sleeve_identity producer - sleeve identity + typed venue (ISA-0582, P10h step 0)"),
     ("position_alerts", "store_freshness", "live_run", "CAP-position_alert_freshness producer - alert-store freshness (ISA-0881, P10h step 0)"),
     ("learning_snapshot", "timed_snapshot", "live_run", "CAP-eps_snapshot_capture producer - weekly EPS snapshot + R5.12 timing (ISA-0830, P10h step 0)"),
+    ("vci_run_capture", "record_execution", "live_run", "CAP-vci_run_execution_binding producer - VCI marks bound + flushed (ISA-0769/0770, P10k step 0; re-homed C2: the instrument cannot mark itself)"),
+    ("vci_run_capture", "new_run", "live_run", "CAP-vci_run_session_authority producer - VCI run authority session (ISA-0769/0770, P10k step 0)"),
+    ("vci_risk_budget", "admit", "live_run", "CAP-vci_risk_budget_admission producer - E4 admission, top-up = resize (ISA-0772, P10k step 0)"),
+    ("vci_prescore", "main", "live_run", "CAP-vci_stage1_review_population producer - Stage-0/1 CLI (ISA-0769, P10k step 0)"),
+    ("prerun_runner", "stage_fetch", "live_run", "CAP-prerun_runtime_packages producer - ISA-0993 (P10q step 0)"),
+    ("email_prefill", "build_counterfactual_series", "live_run", "CAP-a14_counterfactual_series producer - ISA-0998 (P10q step 0)"),
+    ("build_monthly_isa_email", "classify_report_styles", "live_run", "CAP-full_report_page producer - ISA-1001 (P10q step 0)"),
+    ("extract_transactions", "reconcile_vs_broker", "live_run", "CAP-broker_reconciliation producer - ISA-0937 (P10q step 0)"),
+    ("extract_portfolio", "parse_portfolio", "live_run", "CAP-broker_book_extraction producer - ISA-0937 (P10q step 0)"),
+    ("vci_watchlist_store", "overlay_deployability", "live_run", "CAP-vci_deployability_record producer - ISA-0999 (P10q step 0)"),
+    ("extract_cash_statement", "parse", "live_run", "CAP-cash_statement_extraction producer - ISA-1035 (P10z step 0)"),
+    ("drawdown_monitor", "review", "live_run", "CAP-drawdown_review producer - ISA-1032 (P10z R11)"),
+    ("t1_gates", "evidence", "live_run", "CAP-t1_evidence_certification producer - ISA-0803 (P10s step 0)"),
+    ("concentration_control", "book_invariant", "live_run", "CAP-concentration_gate producer (engine path: capital_decision_engine.concentration_eval on every bundle) - P10u R6"),
     # --- ISA-0944 (20-Nov-2026): the fund-path consumers that had no capability row ---
     ("fund_action_stack", "build", "live_run", "CAP-fund_retention_score producer - Step 6.05 FRS, bands, anchor rule, A7 order"),
     ("holding_period_return", "all_holding_period_returns", "live_run", "CAP-holding_period_return producer - fund MWR / anchor mode"),
@@ -578,6 +602,13 @@ CAPITAL_PATH_MANIFEST: List[Tuple[str, str, str, str]] = [
     ("horizon_value", "shadow_month", "live_run",
      "CAP-horizon_value producer - one horizon-value case per PIT-captured name, pre-run Step 8h (SHADOW)"),
     ("horizon_value", "case", "live_run", "CAP-horizon_value case builder (typed state, routes, sensitivities)"),
+    # --- ISA-0930 (P10j, 02-Dec-2026): HV-1.4 issuer-evidence overlay + disclosure gates -------------
+    ("horizon_value", "guided_overlay", "live_run",
+     "CAP-horizon_value ISA-0930 overlay - covered-FY guidance margin path + trailing-vintage gate, evaluated by "
+     "capital_decision_engine.guidance_case at decision time; never rewrites the stored mechanical case (ISA-0722)"),
+    ("issuer_freshness", "gate_disclosures", "live_run",
+     "CAP-issuer_evidence_coverage ISA-0930 disclosure gates G1-G5 - every issuer disclosures[] row stored with an "
+     "ADMITTED / INADMISSIBLE:<gate> verdict; re-run by the engine at decision time"),
     # --- ISA-0197 FX closure (24-Sep-2026): canonical ECB PIT FX producer, SHADOW input to 8h ---
     ("ecb_fx", "produce", "live_run",
      "ECB SDMX PIT FX artefact fx_pit_[month].json, pre-run Step 6f (SHADOW input to CAP-horizon_value)"),
@@ -625,12 +656,19 @@ def _classify_caller(stack: Sequence[traceback.FrameSummary]) -> Tuple[str, str]
             kinds.append("test"); label = label or "%s.%s" % (m, fn)
         elif (m, fn) in PROBE_CALLERS:
             kinds.append("probe"); label = label or "%s.%s" % (m, fn)
+        elif (m, fn) in LIVE_ENTRYPOINTS:                              # ISA-0769/0770 (P10k)
+            kinds.append("live_run"); label = label or "%s.%s" % (m, fn)
         elif m in LIVE_ORCHESTRATORS:
             kinds.append("live_run"); label = label or "%s.%s" % (m, fn)
     for k in ("selftest", "test", "probe", "live_run"):
         if k in kinds:
             return k, label or k
     f = frames[-1]
+    # ⚑ P10ag R17 (ISA-1067): a process the live pre-run spawned (run_script children, the runner's fetch stage) carries
+    #   the parent's run binding in PARENT_BINDING_ENV; its otherwise-unclassified callers ARE the live run's work.
+    #   selftest/test/probe frames still win above - a test inside such a child is never live.
+    if os.environ.get(PARENT_BINDING_ENV):
+        return "live_run", "prerun_child:%s.%s" % (modname(f.filename), f.name)
     return "unknown", "%s.%s" % (modname(f.filename), f.name)
 
 
@@ -669,6 +707,92 @@ def _mark(module: str, fn: str, caller: Optional[str] = None) -> None:
 
 _RUN_BINDING: Dict[str, object] = {}
 
+# ── ISA-1067 (P10ag R17, 09-Dec-2026) — pre-run CHILD processes reach the execution ledger ───────────────────────
+# step9_pre_builder (apply_broker_dealability, build_current_admissibility) runs as a run_script SUBPROCESS of the
+# pre-run, and fetch_watchlist_metrics (pit_capture.capture, score_definition.stamp) runs as the runner's fetch-stage
+# subprocess. Their _fi_marks lived in the child's memory and died with it - only monthly_isa_prerun ever flushed - so
+# CAP-broker_dealability / current_admissibility / score_definition_identity / pit_capture read EXECUTED RED 'no
+# live_run call recorded' on every pre-run since 03-Oct although they ran every month. The parent hands its binding
+# to the child in PARENT_BINDING_ENV (child_env); the child binds to it and flushes at exit (flush_child_process).
+# Binding never manufactures authority: the child inherits exactly the parent's authority / dry_run fields.
+PARENT_BINDING_ENV = "ISA_FI_PARENT_BINDING"
+_FLUSHES = [0]
+
+
+def child_env(base: Optional[dict] = None, binding: Optional[dict] = None) -> dict:
+    """The environment for a subprocess of a BOUND live run: base env + the parent's binding (JSON). Unbound parent ->
+    base env unchanged (the child's marks then record UNBOUND, as before). Never raises."""
+    env = dict(os.environ if base is None else base)
+    try:
+        b = dict(binding if binding is not None else _RUN_BINDING)
+        if b:
+            env[PARENT_BINDING_ENV] = json.dumps(b, sort_keys=True, default=str)
+    except Exception:                                                   # noqa: BLE001
+        pass
+    return env
+
+
+def latest_prerun_binding(ledger_dir: str, now: Optional[datetime.datetime] = None, max_age_h: float = 36.0) -> dict:
+    """The newest monthly_isa_prerun binding recorded in ledger_dir's execution ledgers (runs[].binding), if no older
+    than max_age_h - for a stage the runner launches between passes (fetch). {} when none qualifies. Never raises."""
+    import glob as _gl
+    best = None
+    try:
+        for p in _gl.glob(os.path.join(ledger_dir, "execution_ledger_*.json")):
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    runs = json.load(fh).get("runs") or []
+            except Exception:                                           # noqa: BLE001
+                continue
+            for r in runs:
+                b = r.get("binding") or {}
+                if str(b.get("surface") or "").split("/")[0] != "monthly_isa_prerun" or not b.get("authority"):
+                    continue
+                key = str(b.get("bound_at") or r.get("flushed_at") or "")
+                if best is None or key > best[0]:
+                    best = (key, b)
+        if best is None:
+            return {}
+        ts = datetime.datetime.fromisoformat(best[0])
+        age_h = ((now or datetime.datetime.now()) - ts).total_seconds() / 3600.0
+        return dict(best[1]) if 0 <= age_h <= max_age_h else {}
+    except Exception:                                                   # noqa: BLE001
+        return {}
+
+
+def flush_child_process(ledger: Optional[str] = None) -> dict:
+    """Bind this CHILD process's live marks to the parent's binding (PARENT_BINDING_ENV) and flush. Never raises; a
+    failure is RETURNED (the R4.14 reconciliation then reads the capability not EXECUTED, loudly)."""
+    try:
+        raw = os.environ.get(PARENT_BINDING_ENV)
+        if not raw:
+            return {"state": "NOT_A_CHILD", "why": "%s not set" % PARENT_BINDING_ENV}
+        n_live = sum(int((v.get("kinds") or {}).get("live_run", 0)) for v in _LEDGER_MEM.values())
+        if not n_live:
+            return {"state": "NOTHING_TO_FLUSH", "why": "no live_run marks in this process"}
+        b = json.loads(raw)
+        bind_run(**dict(b, surface="%s/child" % str(b.get("surface") or "unknown").split("/")[0]))
+        p = flush_ledger(ledger)
+        return {"state": "FLUSHED", "ledger": p, "binding": dict(_RUN_BINDING)}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FLUSH_FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def _flush_child_at_exit() -> None:
+    if _FLUSHES[0]:
+        return                      # the child already persisted its marks under its own binding (no double count)
+    r = flush_child_process()
+    if r.get("state") in ("FLUSHED", "FLUSH_FAILED"):
+        try:
+            sys.stderr.write("EXECUTION_LEDGER child %s %s\n" % (r.get("state"), r.get("why") or ""))
+        except Exception:                                               # noqa: BLE001
+            pass
+
+
+if os.environ.get(PARENT_BINDING_ENV):
+    import atexit as _atexit_child
+    _atexit_child.register(_flush_child_at_exit)
+
 
 def bind_run(**binding) -> dict:
     """ISA-0699 (b/c), 17-Sep-2026 — bind THIS process's live_run marks to the run that made them.
@@ -684,6 +808,185 @@ def bind_run(**binding) -> dict:
                                   "dry_run", "run_label")})
     _RUN_BINDING["bound_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     return dict(_RUN_BINDING)
+
+
+
+# ── ISA-0769 / ISA-0770 (03-Dec-2026, P10k) — the VCI task's executions reach the ledger ──────────────────
+# The VCI run is several CLI processes (vci_prescore Stage-0/1, vci_acs_scorer Part A, the VRC capture) and only
+# monthly_isa_prerun ever called flush_ledger, so vci_review_universe.build and vci_acs_scorer.balance_sheet_basis
+# ran every month and were recorded NOWHERE: their capabilities could never read EXECUTED (the 03-Dec-2026 Dec
+# SHADOW printed both NOT_EXECUTED after the 08-Nov run had demonstrably executed them). The run's authority is
+# checked ONCE, at vci_run_capture.new_run; new_run records it in a session file beside the ledger and every VCI
+# process binds its marks to that record and flushes. Binding never manufactures authority: a stale or absent
+# record leaves the marks UNBOUND, and a REFUSED record is bound as REFUSED, which bound_live_calls ignores.
+LIVE_ENTRYPOINTS = frozenset({("vci_prescore", "main"), ("vci_acs_scorer", "main"),
+                              ("issuer_freshness", "main"),           # ISA-0713 (P10r): the Step 5.0 / 10.0b producer CLI
+                              ("checkpoint_d", "main")})              # ISA-0969 (P10w): Step-10 Checkpoint-D CLI (capital_destination is a LIVE_ORCHESTRATOR already)
+VCI_SESSION_BASENAME = "vci_run_session.json"
+VCI_SESSION_MAX_AGE_HOURS = 36
+
+
+def current_caller_kind() -> str:
+    """The caller kind of the frame that called the caller of this function (live_run / selftest / test / probe /
+    unknown) - the same classification the ledger uses. ISA-0769/0770: a session is recorded only by a live caller."""
+    try:
+        return _classify_caller(traceback.extract_stack()[:-1])[0]
+    except Exception:                                                   # noqa: BLE001
+        return "unknown"
+
+
+def vci_session_path(out_dir: Optional[str] = None) -> str:
+    return os.path.join(out_dir or OUT, VCI_SESSION_BASENAME)
+
+
+def write_vci_session(authority: Optional[dict], month_label: str, path: Optional[str] = None,
+                      now: Optional[datetime.datetime] = None) -> dict:
+    """Record the authority VRC.new_run checked. RAISES on a write failure (the caller types it)."""
+    a = authority or {}
+    ts = (now or datetime.datetime.now()).isoformat(timespec="seconds")
+    rec = {"_what": "ISA-0769/0770: the VCI run's capital authority, checked once at vci_run_capture.new_run; "
+                    "VCI CLI processes bind their execution-ledger marks to it (framework_integrity.bind_vci_session)",
+           "surface": "vci_run", "run_label": month_label,
+           "authority": a.get("authority") or "UNKNOWN", "build_id": a.get("build_id"),
+           "live_state": a.get("live_state"), "checked_at": a.get("checked_at") or ts, "written_at": ts}
+    p = path or vci_session_path()
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh, indent=1)
+    os.replace(tmp, p)
+    return rec
+
+
+def bind_vci_session(path: Optional[str] = None, now: Optional[datetime.datetime] = None) -> dict:
+    """-> {state BOUND | BOUND_NOT_AUTHORISED | UNBOUND, why, binding}. Never raises."""
+    p = path or vci_session_path()
+    try:
+        with open(p, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except FileNotFoundError:
+        return {"state": "UNBOUND", "why": "NO_SESSION: %s absent - VRC.new_run did not run in this window" % p}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "UNBOUND", "why": "SESSION_UNREADABLE: %s: %s" % (type(exc).__name__, exc)}
+    try:
+        ts = datetime.datetime.fromisoformat(str(rec.get("written_at")))
+    except Exception:                                                   # noqa: BLE001
+        return {"state": "UNBOUND", "why": "SESSION_UNDATED: written_at %r" % rec.get("written_at")}
+    age_h = ((now or datetime.datetime.now()) - ts).total_seconds() / 3600.0
+    if age_h < 0 or age_h > VCI_SESSION_MAX_AGE_HOURS:
+        return {"state": "UNBOUND", "why": "SESSION_STALE: %.1f h old (window %d h)" % (age_h, VCI_SESSION_MAX_AGE_HOURS)}
+    b = bind_run(surface="vci_run", authority=rec.get("authority") or "UNKNOWN", build_id=rec.get("build_id"),
+                 live_state=rec.get("live_state"), checked_at=rec.get("checked_at"), dry_run=False,
+                 run_label=rec.get("run_label"))
+    return {"state": "BOUND" if rec.get("authority") == "AUTHORISED" else "BOUND_NOT_AUTHORISED",
+            "why": "session %s (%s, %.1f h old)" % (rec.get("run_label"), rec.get("authority"), age_h), "binding": b}
+
+
+def flush_vci_process(path: Optional[str] = None, ledger: Optional[str] = None,
+                      now: Optional[datetime.datetime] = None) -> dict:
+    """Bind this VCI process's marks to the session and flush. Never raises into a VCI CLI: a failure is RETURNED
+    (and printed by the caller) - the R4.14 reconciliation then reads the capability not EXECUTED, loudly."""
+    try:
+        n_live = sum(int((v.get("kinds") or {}).get("live_run", 0)) for v in _LEDGER_MEM.values())
+        if not n_live:
+            return {"state": "NOTHING_TO_FLUSH", "why": "no live_run marks in this process"}
+        b = bind_vci_session(path, now=now)
+        p = flush_ledger(ledger)
+        return {"state": "FLUSHED", "ledger": p, "binding": b.get("state"), "why": b.get("why")}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FLUSH_FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
+
+
+# ── ISA-0713 (P10r, 06-Dec-2026) — the monthly REVIEW session's producers reach the ledger ─────────────────────
+# The held-stock issuer coverage verdict for month M is produced in the review session (Step 5.0 writes
+# issuer_reviews_<m>.json; 10.0b adds new-name reviews), never by the Saturday pre-run - the file does not exist
+# then. Nothing in the review session bound or flushed the execution ledger, so CAP-issuer_evidence_coverage could
+# never read EXECUTED; the Oct/Nov 'live' calls were the pre-run re-reading the PREVIOUS month's file (a false
+# green, removed: issuer_freshness.report() no longer marks). The review's authority is its task_authority
+# LAUNCH receipt: verdict PROCEED, trusted_state TRUSTED, not dry-run, invoked <= REVIEW_SESSION_MAX_AGE_HOURS ago
+# and not yet COMPLETE. Binding never manufactures authority: no open receipt -> UNBOUND; a non-PROCEED or
+# untrusted receipt -> BOUND_NOT_AUTHORISED (bound_live_calls ignores it).
+REVIEW_TASK_KEY = "monthly-isa-portfolio-review"
+REVIEW_SESSION_MAX_AGE_HOURS = 12
+
+
+def bind_review_session(root: Optional[str] = None, now: Optional[datetime.datetime] = None,
+                        ledger: Optional[list] = None, task_key: str = REVIEW_TASK_KEY) -> dict:
+    """-> {state BOUND | BOUND_NOT_AUTHORISED | UNBOUND, why, binding}. Never raises.
+    `ledger` = the task_authority receipts, SUPPLIED BY THE CALLER (issuer_freshness reads them): importing task_authority
+    here pulled 85 modules into the Composio-fallback import closure (A18/ISA-0498, found at the P10r certify dry-run)."""
+    # ⚑ ISA-0969 FIX ON FINDING (P10w): every UNBOUND return left any EARLIER binding of this process in place, so a
+    #   following flush stamped that stale (possibly AUTHORISED) binding while this call reported UNBOUND - a false-green
+    #   path (latent: each review CLI flushes once today). Binding to the review receipt starts from no binding.
+    _RUN_BINDING.clear()
+    try:
+        if ledger is None:
+            return {"state": "UNBOUND", "why": "NO_RECEIPTS_SUPPLIED: the caller passed no task_authority receipts"}
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=datetime.timezone.utc)
+        done = {r.get("receipt_id") for r in ledger if r.get("kind") == "COMPLETE"}
+        best = None
+        for r in ledger:
+            if r.get("kind") != "LAUNCH" or r.get("task_key") != task_key or r.get("dry_run"):
+                continue
+            if r.get("verdict") in ("NO_OP_OUTSIDE_OCCURRENCE",) or str(r.get("verdict") or "").startswith("NO_OP"):
+                continue
+            try:
+                ts = datetime.datetime.fromisoformat(str(r.get("invoked_at")))
+            except Exception:                                           # noqa: BLE001
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=datetime.timezone.utc)
+            age_h = (now - ts).total_seconds() / 3600.0
+            if age_h < 0 or age_h > REVIEW_SESSION_MAX_AGE_HOURS or r.get("receipt_id") in done:
+                continue
+            if best is None or ts > best[0]:
+                best = (ts, age_h, r)
+        if best is None:
+            return {"state": "UNBOUND", "why": "NO_OPEN_REVIEW: no open %s LAUNCH receipt within %d h" % (task_key, REVIEW_SESSION_MAX_AGE_HOURS)}
+        ts, age_h, r = best
+        authorised = r.get("verdict") == "PROCEED" and r.get("trusted_state") == "TRUSTED"
+        b = bind_run(surface="monthly_review", authority="AUTHORISED" if authorised else "REFUSED",
+                     build_id=r.get("trusted_build_id"), live_state=r.get("trusted_state"),
+                     checked_at=r.get("invoked_at"), dry_run=False, run_label=r.get("receipt_id"))
+        return {"state": "BOUND" if authorised else "BOUND_NOT_AUTHORISED",
+                "why": "review receipt %s (%s, %s, %.1f h old)" % (r.get("receipt_id"), r.get("verdict"), r.get("trusted_state"), age_h),
+                "binding": b}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "UNBOUND", "why": "REVIEW_RECEIPT_UNREADABLE: %s: %s" % (type(exc).__name__, exc)}
+
+
+def flush_review_cli(read_receipts=None, ledger_file: Optional[str] = None,
+                     now: Optional[datetime.datetime] = None) -> dict:
+    """ISA-0969 (P10w) - the ONE review-session CLI flush (Checkpoint-D, --judgement-pass). `read_receipts` is the CALLER's
+    reader of the task_authority receipts (this module never imports task_authority - A18/ISA-0498). Never raises; prints one
+    EXECUTION_LEDGER line to stderr (stdout may be parsed as JSON) and returns the flush state."""
+    rc = None
+    try:
+        rc = read_receipts() if read_receipts else None
+    except Exception as exc:                                            # noqa: BLE001 - UNBOUND, named, never raised
+        sys.stderr.write("EXECUTION_LEDGER receipts unreadable - %s: %s\n" % (type(exc).__name__, exc))
+    r = flush_review_process(ledger_file=ledger_file, now=now, receipts=rc)
+    try:
+        sys.stderr.write("EXECUTION_LEDGER %s %s - %s\n" % (r.get("state"), r.get("binding") or "", r.get("why") or ""))
+    except Exception:                                                   # noqa: BLE001
+        pass
+    return r
+
+
+def flush_review_process(root: Optional[str] = None, ledger_file: Optional[str] = None,
+                         now: Optional[datetime.datetime] = None, receipts: Optional[list] = None) -> dict:
+    """Bind this review-session process's live marks to the open review receipt and flush. Never raises into the
+    producer CLI: a failure is RETURNED - the R4.14 reconciliation then reads the capability not EXECUTED, loudly."""
+    try:
+        n_live = sum(int((v.get("kinds") or {}).get("live_run", 0)) for v in _LEDGER_MEM.values())
+        if not n_live:
+            return {"state": "NOTHING_TO_FLUSH", "why": "no live_run marks in this process"}
+        b = bind_review_session(root, now=now, ledger=receipts)
+        p = flush_ledger(ledger_file)
+        return {"state": "FLUSHED", "ledger": p, "binding": b.get("state"), "why": b.get("why")}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FLUSH_FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
 
 
 def bound_live_calls(ledger: Optional[dict] = None) -> Dict[str, dict]:
@@ -707,6 +1010,7 @@ def bound_live_calls(ledger: Optional[dict] = None) -> Dict[str, dict]:
 
 def flush_ledger(path: Optional[str] = None) -> str:
     """Persist the in-memory ledger. RAISES if it cannot be written (spec P0.1 Refusals)."""
+    _FLUSHES[0] += 1                # ISA-1067: a process that persisted its own marks is not flushed again at exit
     p = path or ledger_path()
     _this_run = {k: int((v.get("kinds") or {}).get("live_run", 0)) for k, v in _LEDGER_MEM.items()}
     _run = {"flushed_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1979,6 +2283,12 @@ def threshold_class_verdict(t: dict, *, today: Optional[str] = None, rationale: 
                     why="no basis_class (%s) - the checker cannot tell which authority applies" % "|".join(BASIS_CLASSES))
     band = t.get("expected_fire_rate_band")
     band_missing = not (isinstance(band, dict) and band.get("low") is not None and band.get("high") is not None)
+    # ⚑ ISA-0709 (P10aa R12, Raj 08-Dec): an R13.1 honest non-answer - no fire history exists, so no band can be estimated. It stays
+    #   WARN (there is still no band), but the report says REFUSED_FOR_POWER and why instead of 'UNDECLARED'.
+    band_refused = (band_missing and isinstance(band, dict) and band.get("state") == "REFUSED_FOR_POWER"
+                    and len(str(band.get("why") or "").strip()) >= 20)
+    _band_txt = (("R15.2 expected fire-rate band REFUSED_FOR_POWER (%s)" % str(band.get("why")).strip()[:160])
+                 if band_refused else "R15.2 expected fire-rate band UNDECLARED")
     if cls == "DECLARED_POLICY":
         rat = (rationale if rationale is not None else _rationale_declarations()).get(t.get("rationale_ref") or t.get("name")) or {}
         missing = [f for f in _POLICY_FIELDS if not rat.get(f)]
@@ -2003,7 +2313,7 @@ def threshold_class_verdict(t: dict, *, today: Optional[str] = None, rationale: 
                         why="R12.3/R13.1 provenance missing in the rationale ledger: %s" % ", ".join(missing))
         return dict(out, verdict="DECLARED_POLICY_OK", severity="WARN" if band_missing else "OK",
                     why=("authority, falsifier and revisit declared (R13.1/R12.3)"
-                         + ("; R15.2 expected fire-rate band UNDECLARED" if band_missing else "")))
+                         + (("; " + _band_txt) if band_missing else "")))
     if cls == "EMPIRICAL":
         cal = t.get("calibration") or {}
         missing = [f for f in ("population", "window", "as_of", "effective_n") if not cal.get(f)]
@@ -2028,6 +2338,58 @@ def threshold_class_verdict(t: dict, *, today: Optional[str] = None, rationale: 
                     why="derived threshold without its derivation contract: %s" % ", ".join(missing))
     return dict(out, verdict="DERIVED_OK", severity="WARN" if band_missing else "OK",
                 why="formula + upstream authority + boundary test declared" + ("; R15.2 band UNDECLARED" if band_missing else ""))
+
+
+# ⚑ ISA-0495 (P10aa R13, 08-Dec-2026; Raj 'Approve triage as proposed'): the DECLARED triage classes for a compared capital-path
+#   constant that is not a registered threshold. CAPITAL decision constants are never triaged - they go to the R12.3 ledger.
+TRIAGE_CLASSES = ("NOT_A_CAPITAL_THRESHOLD", "REPORTING_ONLY", "EVIDENCE_MINIMUM", "LEDGER_DECLARED")
+
+
+def threshold_coverage(path: Optional[str] = None, root: str = HERE, ledger_names: Optional[set] = None,
+                       triage: Optional[dict] = None, enumerated: Optional[dict] = None) -> dict:
+    """ISA-0495: registered-of-enumerated with BOTH numbers. Every constant the enumerator finds compared in a capital-path
+    module is REGISTERED (threshold_register row), LEDGER (isa_rationale_ledger.CAPITAL_GATING) or TRIAGED (declared class +
+    reason >= 20 chars); anything else is UNTRIAGED and fails. A triage row whose constant the enumerator no longer finds is
+    reported STALE (never silently kept)."""
+    enum = enumerated if enumerated is not None else unregistered_gating_constants(root, path)
+    if ledger_names is None:
+        try:
+            import isa_rationale_ledger as _irl
+            ledger_names = set(_irl.CAPITAL_GATING)
+        except Exception:                                               # noqa: BLE001
+            ledger_names = None
+    if triage is None:
+        try:
+            with open(path or os.path.join(root, "threshold_register.json"), encoding="utf-8") as fh:
+                triage = (json.load(fh) or {}).get("triage") or {}
+        except Exception:                                               # noqa: BLE001
+            triage = {}
+    found = [(f["module"], f["constant"]) for f in enum.get("findings") or []]
+    rows, untriaged, bad = [], [], []
+    for m, c in found:
+        t = triage.get(c) or {}
+        if ledger_names is not None and c in ledger_names:
+            cls = "LEDGER"
+        elif t:
+            cls = t.get("class")
+            if cls not in TRIAGE_CLASSES or len(str(t.get("reason") or "").strip()) < 20 or t.get("module") not in (m, m + ".py"):
+                bad.append(c); cls = "TRIAGE_INVALID"
+        else:
+            cls = "UNTRIAGED"; untriaged.append("%s.%s" % (m, c))
+        rows.append({"module": m, "constant": c, "class": cls})
+    stale = sorted(set(triage) - {c for _m, c in found})
+    n_reg = len({t.get("name") for t in load_threshold_register(path)})
+    n_enum = n_reg + len(found)
+    state = ("UNKNOWN" if ledger_names is None else ("FAIL" if (untriaged or bad) else ("WARN" if stale else "PASS")))
+    return {"state": state, "enumerated": n_enum, "registered": n_reg, "unregistered_compared": len(found),
+            "ledger": sum(1 for r in rows if r["class"] == "LEDGER"),
+            "triaged": {k: sum(1 for r in rows if r["class"] == k) for k in TRIAGE_CLASSES},
+            "untriaged": untriaged, "invalid_triage": bad, "stale_triage": stale, "rows": rows,
+            "ratio": "%d of %d enumerated capital-path constants are registered thresholds; %d more are R12.3 ledger constants; "
+                     "%d triaged; %d untriaged" % (n_reg, n_enum, sum(1 for r in rows if r["class"] == "LEDGER"),
+                                                  len(found) - len(untriaged) - len(bad) - sum(1 for r in rows if r["class"] == "LEDGER"),
+                                                  len(untriaged) + len(bad)),
+            "rule": "ISA-0495: a register seeded from the work in hand measures the work, not the population - publish both numbers"}
 
 
 def threshold_report(path: Optional[str] = None, root: str = HERE) -> dict:
@@ -2055,11 +2417,19 @@ def threshold_report(path: Optional[str] = None, root: str = HERE) -> dict:
                            "gbp_exposure": float(t.get("gbp_exposure") or 0.0),
                            "register_item": t.get("register_item"),
                            "detail": cv["why"]})
-    return {"flag": _flag("threshold_register"), "n_thresholds": len(rows), "rows": rows,
+    try:
+        cov = threshold_coverage(path, root)
+    except Exception as exc:                                            # noqa: BLE001
+        cov = {"state": "UNKNOWN", "why": "%s: %s" % (type(exc).__name__, exc)}
+    if cov.get("state") in ("FAIL", "UNKNOWN"):
+        raises.append({"id": finding_id("TC", "coverage"), "threshold": "coverage", "verdict": "COVERAGE_" + cov["state"],
+                       "severity": "RED", "t_ratio": None, "gbp_exposure": 0.0, "register_item": "ISA-0495",
+                       "detail": "untriaged %s; invalid triage %s; %s" % (cov.get("untriaged"), cov.get("invalid_triage"), cov.get("why") or "")})
+    return {"flag": _flag("threshold_register"), "n_thresholds": len(rows), "rows": rows, "coverage": cov,
             "raises": raises,
             "counts_by_class": {c: sum(1 for r in rows if r.get("basis_class") == c) for c in BASIS_CLASSES + (None,)},
-            "state": "FAIL" if any(r["severity"] == "RED" for r in rows)
-                     else ("WARN" if raises else "PASS"),
+            "state": "FAIL" if (any(r["severity"] == "RED" for r in rows) or cov.get("state") in ("FAIL", "UNKNOWN"))
+                     else ("WARN" if raises or cov.get("state") == "WARN" else "PASS"),
             "rule": ("R13.1 (evidence_basis) + R12.3 (constant provenance) + R15.2 (expected fire-rate band), by "
                      "basis_class. The SD/t ratio is a published diagnostic, mandatory only for EMPIRICAL thresholds - "
                      "'R3.11' was never adopted (ISA-0695, BS-0695 §5E).")}
@@ -2250,12 +2620,99 @@ def monthly_runs_between(after: Optional[str], until: Optional[str] = None) -> O
     return n
 
 
+# ⚑ ISA-1022 (06-Dec-2026): negative_claims.json is FINGERPRINTED config the pre-run cannot write, and nothing re-ran a
+#   falsifier, so the E2 claim expired untested after 3 runs and the 5-Dec preflight printed 'negative_claims: FAIL' (an
+#   UNOWNED RED at certification). The pre-run now re-tests every claim within one run of expiry and appends the verdict
+#   here - DATA, outside every fingerprint - and the report reads last_tested as the newest of config and log.
+NEGATIVE_CLAIM_TEST_LOG = os.path.join("Dashboard", "state", "negative_claim_tests.jsonl")
+CLAIM_HOLD_VERDICTS = ("CLAIM_HOLDS_TODAY", "HOLDS")
+CLAIM_FALSIFIED_VERDICTS = ("CLAIM_FALSIFIED", "FALSIFIED")
+CLAIM_RETEST_STATES = ("ASSERTED_TRUE", "HOLDS")
+
+
+def _claim_id(claim: Optional[str]) -> str:
+    return finding_id("N", hashlib.sha256((claim or "").encode("utf-8")).hexdigest()[:10])
+
+
+def _claim_test_log(root: str = HERE) -> Dict[str, dict]:
+    """claim id -> {"last_hold": iso date | None, "falsified": row | None} from the append-only retest log."""
+    out: Dict[str, dict] = {}
+    p = os.path.join(root, NEGATIVE_CLAIM_TEST_LOG)
+    if not os.path.exists(p):
+        return out
+    with open(p, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            d = out.setdefault(r.get("claim_id"), {"last_hold": None, "falsified": None})
+            if r.get("verdict") in CLAIM_HOLD_VERDICTS and (d["last_hold"] or "") < (r.get("tested_on") or ""):
+                d["last_hold"] = r.get("tested_on")
+            if r.get("verdict") in CLAIM_FALSIFIED_VERDICTS:
+                d["falsified"] = r
+    return out
+
+
+def _claim_verdict(res: dict) -> str:
+    if not res.get("ran"):
+        return "EXPIRED_UNTESTED"
+    v = (res.get("result") or {}).get("verdict") if isinstance(res.get("result"), dict) else None
+    if v in CLAIM_HOLD_VERDICTS:
+        return "CLAIM_HOLDS_TODAY"
+    if v in CLAIM_FALSIFIED_VERDICTS:
+        return "CLAIM_FALSIFIED"
+    return "UNTESTABLE"
+
+
+def retest_due_claims(root: str = HERE, today: Optional[str] = None, path: Optional[str] = None,
+                      runner=None, write: bool = True) -> dict:
+    """ISA-1022: run the falsifier of every active claim within ONE run of expiry; append each verdict to the log."""
+    today = today or datetime.date.today().isoformat()
+    runner = runner or _run_claim_test
+    logged = _claim_test_log(root)
+    done = []
+    for c in load_negative_claims(path):
+        if (c.get("state") or "ASSERTED_TRUE") not in CLAIM_RETEST_STATES or not c.get("test_id"):
+            continue
+        cid = _claim_id(c.get("claim"))
+        _cands = [x for x in (c.get("last_tested"), (logged.get(cid) or {}).get("last_hold")) if x]
+        last = max(_cands) if _cands else None
+        runs = monthly_runs_between(last, today)
+        limit = int(c.get("expires_after_runs") or DEFAULT_EXPIRY_RUNS)
+        if runs is not None and runs < limit - 1:
+            continue
+        try:
+            res = runner(c["test_id"])
+        except Exception as exc:                                        # noqa: BLE001
+            res = {"ran": False, "reason": "%s: %s" % (type(exc).__name__, exc)}
+        row = {"claim_id": cid, "claim": c.get("claim"), "test_id": c["test_id"], "tested_on": today,
+               "verdict": _claim_verdict(res), "runs_before": runs, "expires_after_runs": limit,
+               "detail": str((res.get("result") if res.get("ran") else res.get("reason")))[:400], "by": "retest_due_claims (ISA-1022)"}
+        done.append(row)
+        if write:
+            p = os.path.join(root, NEGATIVE_CLAIM_TEST_LOG)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
+    return {"n_tested": len(done), "rows": done,
+            "state": "FAIL" if any(r["verdict"] == "CLAIM_FALSIFIED" for r in done) else "OK"}
+
+
 def negative_claim_report(path: Optional[str] = None, root: str = HERE,
                           run_tests: bool = False, today: Optional[str] = None) -> dict:
     """Every registered claim's expiry state, and (optionally) re-run its falsifier."""
     claims = load_negative_claims(path)
+    _log1022 = _claim_test_log(root)
     rows, expired = [], []
     for c in claims:
+        _lg = _log1022.get(_claim_id(c.get("claim"))) or {}
+        if _lg.get("last_hold") and (c.get("state") or "ASSERTED_TRUE") in CLAIM_RETEST_STATES \
+                and (_lg["last_hold"] > (c.get("last_tested") or "")):
+            c = dict(c, last_tested=_lg["last_hold"], runs_since_tested=0, last_tested_basis=NEGATIVE_CLAIM_TEST_LOG)
+        if _lg.get("falsified") and (c.get("state") or "ASSERTED_TRUE") in CLAIM_RETEST_STATES \
+                and (_lg["falsified"].get("tested_on") or "") >= (_lg.get("last_hold") or ""):
+            c = dict(c, state="FALSIFIED")
         derived = monthly_runs_between(c.get("last_tested"), today)
         runs = max(int(c.get("runs_since_tested") or 0), derived if derived is not None else 0)
         limit = int(c.get("expires_after_runs") or DEFAULT_EXPIRY_RUNS)
@@ -2670,6 +3127,49 @@ def _selftest() -> int:
         if not cond:
             fails.append(name)
 
+    # ── ISA-1067 (P10ag R17): pre-run child processes bind to the parent's run and flush ─────────────────────────
+    _envsv = os.environ.pop(PARENT_BINDING_ENV, None)
+    try:
+        _FS67 = traceback.FrameSummary
+        ok("ISA-1067 NEGATIVE CONTROL: an unclassified caller outside a pre-run child stays unknown",
+           _classify_caller([_FS67("/x/fetch_watchlist_metrics.py", 10, "main")])[0] == "unknown")
+        os.environ[PARENT_BINDING_ENV] = json.dumps({"surface": "monthly_isa_prerun", "authority": "AUTHORISED",
+                                                     "dry_run": False, "build_id": "TB-X"})
+        ok("ISA-1067 MUST-FIRE: inside a pre-run child the same caller is live_run",
+           _classify_caller([_FS67("/x/fetch_watchlist_metrics.py", 10, "main")])[0] == "live_run")
+        ok("ISA-1067 NEGATIVE CONTROL: a selftest frame inside a child is still a selftest",
+           _classify_caller([_FS67("/x/fetch_watchlist_metrics.py", 10, "main"),
+                             _FS67("/x/pit_capture.py", 10, "_selftest")])[0] == "selftest")
+        _d67 = tempfile.mkdtemp(prefix="fi1067_")
+        _l67 = os.path.join(_d67, "execution_ledger_dec_2099.json")
+        _mem67 = dict(_LEDGER_MEM); _bind67 = dict(_RUN_BINDING)
+        try:
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            ok("ISA-1067: a child with no live marks flushes nothing", flush_child_process(_l67)["state"] == "NOTHING_TO_FLUSH")
+            _LEDGER_MEM["pit_capture.capture"] = {"module": "pit_capture", "function": "capture", "calls": 1,
+                                                  "kinds": {"live_run": 1}, "callers": ["prerun_child:x.main"]}
+            _r67 = flush_child_process(_l67)
+            _lb67 = bound_live_calls(json.load(open(_l67)))
+            ok("ISA-1067 MUST-FIRE: a child's live mark is flushed bound to the parent's AUTHORISED run -> EXECUTED evidence",
+               _r67["state"] == "FLUSHED" and "pit_capture.capture" in _lb67, (_r67, _lb67))
+            ok("ISA-1067: the latest pre-run binding is found in the ledger dir (child surface counts)",
+               latest_prerun_binding(_d67).get("build_id") == "TB-X")
+            os.environ[PARENT_BINDING_ENV] = json.dumps({"surface": "monthly_isa_prerun", "authority": "AUTHORISED",
+                                                         "dry_run": True})
+            _l67b = os.path.join(_d67, "b", "execution_ledger_dec_2099.json"); os.makedirs(os.path.dirname(_l67b))
+            flush_child_process(_l67b)
+            ok("ISA-1067 NEGATIVE CONTROL: a dry-run parent's child never evidences EXECUTED",
+               "pit_capture.capture" not in bound_live_calls(json.load(open(_l67b))))
+            ok("ISA-1067 NEGATIVE CONTROL: an old binding is not handed to a later stage",
+               latest_prerun_binding(_d67, now=datetime.datetime.now() + datetime.timedelta(days=3)) == {})
+            ok("ISA-1067: child_env of an unbound parent adds nothing", PARENT_BINDING_ENV not in child_env({}, {}))
+        finally:
+            _LEDGER_MEM.clear(); _LEDGER_MEM.update(_mem67); _RUN_BINDING.clear(); _RUN_BINDING.update(_bind67)
+    finally:
+        os.environ.pop(PARENT_BINDING_ENV, None)
+        if _envsv is not None:
+            os.environ[PARENT_BINDING_ENV] = _envsv
+
     # ── P0.1 caller classification ───────────────────────────────────────────────────
     import collections
     FS = traceback.FrameSummary
@@ -2690,6 +3190,156 @@ def _selftest() -> int:
        _classify_caller(unk)[0] == "unknown", _classify_caller(unk))
     ok("selftest beats live_run when both frames are present",
        _classify_caller(live + stst)[0] == "selftest")
+
+    # ── ISA-0769 / ISA-0770 (P10k): VCI entrypoints + session binding, both directions ─────────────────
+    ok("ISA-0769 MUST-FIRE: vci_prescore.main (the Stage-1 CLI) classifies live_run",
+       _classify_caller([FS("/x/vci_prescore" + ".py", 1, "main")])[0] == "live_run")
+    ok("ISA-0770 MUST-FIRE: vci_acs_scorer.main (the Part A CLI) classifies live_run",
+       _classify_caller([FS("/x/vci_acs_scorer" + ".py", 1, "main"), FS("/x/vci_acs_scorer" + ".py", 9, "score_a8")])[0] == "live_run")
+    ok("ISA-0770 NEGATIVE CONTROL: a non-entry vci_acs_scorer frame alone stays unknown",
+       _classify_caller([FS("/x/vci_acs_scorer" + ".py", 9, "score_a8")])[0] == "unknown")
+    ok("ISA-0769 NEGATIVE CONTROL: the selftest still beats the entrypoint",
+       _classify_caller([FS("/x/vci_prescore" + ".py", 1, "main"), FS("/x/vci_prescore" + ".py", 5, "_selftest")])[0] == "selftest")
+    _mem0, _bind0 = copy.deepcopy(_LEDGER_MEM), dict(_RUN_BINDING)
+    try:
+        with tempfile.TemporaryDirectory() as _td:
+            _sp, _lp = os.path.join(_td, "s.json"), os.path.join(_td, "l.json")
+            _now = datetime.datetime(2026, 12, 12, 10, 0, 0)
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            ok("ISA-0769 a process with no live_run marks writes nothing",
+               flush_vci_process(_sp, _lp, now=_now)["state"] == "NOTHING_TO_FLUSH" and not os.path.exists(_lp))
+            write_vci_session({"authority": "AUTHORISED", "build_id": "TB-X", "live_state": "TRUSTED",
+                               "checked_at": "2026-12-12T09:00:00"}, "dec_2026", path=_sp, now=_now)
+            _LEDGER_MEM["vci_review_universe.build"] = {"module": "vci_review_universe", "function": "build", "calls": 1,
+                                                        "kinds": {"live_run": 1}, "callers": ["vci_prescore.main"]}
+            _r1 = flush_vci_process(_sp, _lp, now=_now + datetime.timedelta(hours=2))
+            _bl = bound_live_calls(load_ledger(_lp))
+            ok("ISA-0769 MUST-FIRE: an AUTHORISED fresh session binds the VCI process's marks -> EXECUTED evidence",
+               _r1["state"] == "FLUSHED" and _r1["binding"] == "BOUND" and "vci_review_universe.build" in _bl, (_r1, _bl))
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            _LEDGER_MEM["vci_acs_scorer.balance_sheet_basis"] = {"module": "vci_acs_scorer", "function": "balance_sheet_basis",
+                                                                 "calls": 1, "kinds": {"live_run": 1}, "callers": ["vci_acs_scorer.main"]}
+            _r2 = flush_vci_process(_sp, _lp, now=_now + datetime.timedelta(hours=48))
+            ok("ISA-0770 NEGATIVE CONTROL: a stale (48 h) session leaves the marks UNBOUND - no EXECUTED evidence",
+               _r2["binding"] == "UNBOUND" and "vci_acs_scorer.balance_sheet_basis" not in bound_live_calls(load_ledger(_lp)), _r2)
+            write_vci_session({"authority": "REFUSED", "build_id": None, "live_state": "UNTRUSTED"}, "dec_2026", path=_sp, now=_now)
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            _LEDGER_MEM["vci_acs_scorer.balance_sheet_basis"] = {"module": "vci_acs_scorer", "function": "balance_sheet_basis",
+                                                                 "calls": 1, "kinds": {"live_run": 1}, "callers": ["vci_acs_scorer.main"]}
+            _r3 = flush_vci_process(_sp, _lp, now=_now + datetime.timedelta(hours=1))
+            ok("ISA-0770 NEGATIVE CONTROL: a REFUSED session is bound as REFUSED and never counted as EXECUTED",
+               _r3["binding"] == "BOUND_NOT_AUTHORISED" and "vci_acs_scorer.balance_sheet_basis" not in bound_live_calls(load_ledger(_lp)), _r3)
+            ok("ISA-0769 NEGATIVE CONTROL: from inside a selftest the caller kind is never live_run (no session is recorded)",
+               current_caller_kind() != "live_run", current_caller_kind())
+            # R5.14 five-point matrix on the 36 h session window (P10k F)
+            write_vci_session({"authority": "AUTHORISED", "build_id": "TB-X", "live_state": "TRUSTED"}, "dec_2026", path=_sp, now=_now)
+            _h = lambda hrs: bind_vci_session(_sp, now=_now + datetime.timedelta(hours=hrs))["state"]
+            ok("R5.14 VCI session T-1: 35.99 h after new_run the marks bind", _h(35.99) == "BOUND")
+            ok("R5.14 VCI session T: exactly 36 h after new_run the marks still bind (window inclusive)", _h(36) == "BOUND")
+            ok("R5.14 VCI session T+1: 36.01 h after new_run the marks are UNBOUND", _h(36.01) == "UNBOUND")
+            ok("R5.14 VCI session repeat: the same session binds two processes of one run alike", _h(3) == "BOUND" and _h(3) == "BOUND")
+            write_vci_session({"authority": "AUTHORISED", "build_id": "TB-Y", "live_state": "TRUSTED"}, "jan_2027", path=_sp,
+                              now=_now + datetime.timedelta(days=28))
+            _nx = bind_vci_session(_sp, now=_now + datetime.timedelta(days=28, hours=1))
+            ok("R5.14 VCI session next: the next run's new session re-binds to ITS authority (jan_2027, TB-Y)",
+               _nx["state"] == "BOUND" and _nx["binding"].get("run_label") == "jan_2027" and _nx["binding"].get("build_id") == "TB-Y", _nx)
+            ok("ISA-0769 an absent session is UNBOUND (NO_SESSION), never AUTHORISED",
+               bind_vci_session(os.path.join(_td, "none.json"))["state"] == "UNBOUND")
+    finally:
+        _LEDGER_MEM.clear(); _LEDGER_MEM.update(_mem0); _RUN_BINDING.clear(); _RUN_BINDING.update(_bind0)
+
+    # ── ISA-0969 (P10w): Checkpoint-D and the judgement-pass CLI are review-session entrypoints ───────────
+    ok("ISA-0969 MUST-FIRE: checkpoint_d.main (Step-10 CLI) classifies live_run",
+       _classify_caller([FS("/x/checkpoint_d" + ".py", 1, "main"), FS("/x/checkpoint_d" + ".py", 9, "validate_checkpoint_d")])[0] == "live_run")
+    ok("ISA-0969 MUST-FIRE: capital_destination._judgement_pass_cli -> judgement_pass classifies live_run (LIVE_ORCHESTRATOR)",
+       _classify_caller([FS("/x/capital_destination" + ".py", 1, "_judgement_pass_cli"),
+                         FS("/x/capital_destination" + ".py", 9, "judgement_pass")])[0] == "live_run")
+    ok("ISA-0969 NEGATIVE CONTROL: the Checkpoint-D selftest is a selftest, never live_run",
+       _classify_caller([FS("/x/checkpoint_d" + ".py", 1, "main"), FS("/x/checkpoint_d" + ".py", 5, "_selftest"),
+                         FS("/x/checkpoint_d" + ".py", 9, "validate_checkpoint_d")])[0] == "selftest")
+    ok("ISA-0969 NEGATIVE CONTROL: judgement_pass reached from capital_destination's selftest is a selftest, never live_run",
+       _classify_caller([FS("/x/capital_destination" + ".py", 1, "<module>"), FS("/x/capital_destination" + ".py", 5, "_selftest"),
+                         FS("/x/capital_destination" + ".py", 9, "judgement_pass")])[0] == "selftest")
+    _mem9, _bind9 = copy.deepcopy(_LEDGER_MEM), dict(_RUN_BINDING)
+    try:
+        with tempfile.TemporaryDirectory() as _td9:
+            _lp9 = os.path.join(_td9, "l.json")
+            _t9 = datetime.datetime(2027, 1, 3, 10, 0, 0, tzinfo=datetime.timezone.utc)
+            _rc9 = [{"kind": "LAUNCH", "task_key": REVIEW_TASK_KEY, "receipt_id": "R9", "verdict": "PROCEED",
+                     "trusted_state": "TRUSTED", "trusted_build_id": "TB-R9", "invoked_at": _t9.isoformat(), "dry_run": False}]
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            _LEDGER_MEM["checkpoint_d.validate_checkpoint_d"] = {"module": "checkpoint_d", "function": "validate_checkpoint_d",
+                                                                 "calls": 1, "kinds": {"live_run": 1}, "callers": ["checkpoint_d.main"]}
+            _r9 = flush_review_cli(lambda: _rc9, ledger_file=_lp9, now=_t9 + datetime.timedelta(hours=1))
+            ok("ISA-0969 MUST-FIRE: the Checkpoint-D CLI flush binds to the open review receipt -> EXECUTED evidence",
+               _r9["state"] == "FLUSHED" and _r9["binding"] == "BOUND"
+               and "checkpoint_d.validate_checkpoint_d" in bound_live_calls(load_ledger(_lp9)), _r9)
+            _lp9b = os.path.join(_td9, "l2.json")
+            _r9b = flush_review_cli(lambda: (_ for _ in ()).throw(OSError("receipts gone")), ledger_file=_lp9b, now=_t9)
+            ok("ISA-0969 NEGATIVE CONTROL (+FIX ON FINDING): unreadable receipts AFTER an earlier bound flush -> UNBOUND, the stale "
+               "binding is NOT re-stamped, ignored by bound_live_calls (never raises)",
+               _r9b["state"] == "FLUSHED" and _r9b["binding"] == "UNBOUND"
+               and "checkpoint_d.validate_checkpoint_d" not in bound_live_calls(load_ledger(_lp9b)), _r9b)
+    finally:
+        _LEDGER_MEM.clear(); _LEDGER_MEM.update(_mem9); _RUN_BINDING.clear(); _RUN_BINDING.update(_bind9)
+
+    # ── ISA-0713 (P10r): the review-session producer CLI + binding, both directions ───────────────────
+    ok("ISA-0713 MUST-FIRE: issuer_freshness.main (the Step 5.0 / 10.0b producer CLI) classifies live_run",
+       _classify_caller([FS("/x/issuer_freshness" + ".py", 1, "main"), FS("/x/issuer_freshness" + ".py", 9, "coverage_verdict")])[0] == "live_run")
+    ok("ISA-0713 NEGATIVE CONTROL: issuer_freshness reached from the pre-run's check_all is not the entrypoint "
+       "(report() no longer marks; a bare non-entry frame stays unknown)",
+       _classify_caller([FS("/x/issuer_freshness" + ".py", 9, "report")])[0] == "unknown")
+    ok("ISA-0713 NEGATIVE CONTROL: its selftest still beats the entrypoint",
+       _classify_caller([FS("/x/issuer_freshness" + ".py", 1, "main"), FS("/x/issuer_freshness" + ".py", 5, "_selftest")])[0] == "selftest")
+    _mem1, _bind1 = copy.deepcopy(_LEDGER_MEM), dict(_RUN_BINDING)
+    try:
+        with tempfile.TemporaryDirectory() as _td:
+            _lp = os.path.join(_td, "l.json")
+            _t0 = datetime.datetime(2027, 1, 3, 9, 44, 32, tzinfo=datetime.timezone.utc)
+            def _launch(rid, verdict="PROCEED", trust="TRUSTED", at=_t0, dry=False, key=REVIEW_TASK_KEY):
+                return {"kind": "LAUNCH", "task_key": key, "receipt_id": rid, "verdict": verdict, "trusted_state": trust,
+                        "trusted_build_id": "TB-R", "invoked_at": at.isoformat(), "dry_run": dry}
+            _mk = lambda: _LEDGER_MEM.__setitem__("issuer_freshness.coverage_verdict", {
+                "module": "issuer_freshness", "function": "coverage_verdict", "calls": 1, "kinds": {"live_run": 1},
+                "callers": ["issuer_freshness.main"]})
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            ok("ISA-0713 a review process with no live marks writes nothing",
+               flush_review_process(ledger_file=_lp, now=_t0, receipts=[_launch("R1")])["state"] == "NOTHING_TO_FLUSH"
+               and not os.path.exists(_lp))
+            _mk()
+            _r = flush_review_process(ledger_file=_lp, now=_t0 + datetime.timedelta(minutes=5), receipts=[_launch("R1")])
+            _bl = bound_live_calls(load_ledger(_lp))
+            ok("ISA-0713 MUST-FIRE: an open PROCEED/TRUSTED review receipt binds the Step 5.0 producer -> EXECUTED evidence",
+               _r["state"] == "FLUSHED" and _r["binding"] == "BOUND" and "issuer_freshness.coverage_verdict" in _bl, (_r, _bl))
+            _rcpts = [_launch("R1"), {"kind": "COMPLETE", "receipt_id": "R1"}]
+            ok("ISA-0713 NEGATIVE CONTROL: a COMPLETED review receipt no longer binds (UNBOUND)",
+               bind_review_session(now=_t0 + datetime.timedelta(hours=1), ledger=_rcpts)["state"] == "UNBOUND")
+            ok("ISA-0713 NEGATIVE CONTROL: a NO_OP_OUTSIDE_OCCURRENCE launch never binds",
+               bind_review_session(now=_t0, ledger=[_launch("R2", verdict="NO_OP_OUTSIDE_OCCURRENCE")])["state"] == "UNBOUND")
+            ok("ISA-0713 NEGATIVE CONTROL: a dry-run launch never binds",
+               bind_review_session(now=_t0, ledger=[_launch("R3", dry=True)])["state"] == "UNBOUND")
+            ok("ISA-0713 NEGATIVE CONTROL: another task's launch never binds",
+               bind_review_session(now=_t0, ledger=[_launch("R4", key="isa-monthly-prerun")])["state"] == "UNBOUND")
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear(); _mk()
+            _r5 = flush_review_process(ledger_file=_lp, now=_t0, receipts=[_launch("R5", verdict="REFUSED", trust="UNTRUSTED")])
+            ok("ISA-0713 NEGATIVE CONTROL: a REFUSED/UNTRUSTED review receipt is bound as REFUSED and never counted",
+               _r5["binding"] == "BOUND_NOT_AUTHORISED" and bound_live_calls(load_ledger(_lp))
+               .get("issuer_freshness.coverage_verdict", {}).get("calls") == 1, (_r5,))
+            _h = lambda hrs: bind_review_session(now=_t0 + datetime.timedelta(hours=hrs), ledger=[_launch("R6")])["state"]
+            ok("R5.14 review session T-1: 11.99 h after launch the marks bind", _h(11.99) == "BOUND")
+            ok("R5.14 review session T: exactly 12 h after launch the marks still bind (window inclusive)", _h(12) == "BOUND")
+            ok("R5.14 review session T+1: 12.01 h after launch the marks are UNBOUND", _h(12.01) == "UNBOUND")
+            ok("R5.14 review session repeat: two producer processes of one review bind alike", _h(1) == "BOUND" and _h(1) == "BOUND")
+            _nx = bind_review_session(now=_t0 + datetime.timedelta(days=35),
+                                      ledger=[_launch("R6"), _launch("R7", at=_t0 + datetime.timedelta(days=35, hours=-1))])
+            ok("R5.14 review session next: the next review's receipt re-binds to ITS receipt (R7)",
+               _nx["state"] == "BOUND" and _nx["binding"].get("run_label") == "R7", _nx)
+            ok("ISA-0713 NEGATIVE CONTROL: no receipts supplied -> UNBOUND (framework_integrity never imports task_authority)",
+               bind_review_session(now=_t0)["state"] == "UNBOUND")
+            ok("ISA-0713 an unreadable receipt store is UNBOUND, never AUTHORISED",
+               bind_review_session(now=_t0, ledger=[{"kind": "LAUNCH", "task_key": REVIEW_TASK_KEY, "invoked_at": "garbage"}])["state"] == "UNBOUND")
+    finally:
+        _LEDGER_MEM.clear(); _LEDGER_MEM.update(_mem1); _RUN_BINDING.clear(); _RUN_BINDING.update(_bind1)
 
     # ── P0.1 reconciliation verdicts, both directions ───────────────────────────────
     led_none = {"records": {}, "store_exists": True, "store_path": "<mem>"}
@@ -2969,6 +3619,33 @@ def _selftest() -> int:
     e3 = negative_claim_report(claims_fresh, tempfile.mkdtemp())
     ok("N2-neg a fresh claim leaves its gate intact",
        e3["gates_forced_unmeasured"] == [] and e3["state"] == "PASS", e3)
+    # ── ISA-1022: the pre-run re-tests claims near expiry into a non-fingerprinted log the report reads ──
+    _r1022 = tempfile.mkdtemp(prefix="nc1022_")
+    _c1022 = os.path.join(_r1022, "nc.json")
+    json.dump({"claims": [{"claim": "no such source is available for E", "state": "ASSERTED_TRUE", "gates": ["gate_e"],
+                           "test_id": "fx.probe", "last_tested": "2026-08-28", "runs_since_tested": 0, "expires_after_runs": 3}]},
+              open(_c1022, "w"))
+    _pre = negative_claim_report(_c1022, _r1022, today="2026-12-05")
+    ok("ISA-1022 fixture: the claim is EXPIRED_UNTESTED before any retest", _pre["rows"][0]["verdict"] == "EXPIRED_UNTESTED", _pre["rows"])
+    _rt = retest_due_claims(_r1022, today="2026-12-05", path=_c1022,
+                            runner=lambda t: {"ran": True, "result": {"verdict": "CLAIM_HOLDS_TODAY"}})
+    _post = negative_claim_report(_c1022, _r1022, today="2026-12-05")
+    ok("⚑ ISA-1022 MUST-FIRE: a due claim with a runnable falsifier is re-tested and RENEWED from the log (config untouched)",
+       _rt["n_tested"] == 1 and _post["rows"][0]["verdict"] == "CURRENT" and _post["state"] == "PASS"
+       and json.load(open(_c1022))["claims"][0]["last_tested"] == "2026-08-28", (_rt, _post["rows"]))
+    _r1022b = tempfile.mkdtemp(prefix="nc1022b_")
+    retest_due_claims(_r1022b, today="2026-12-05", path=_c1022, runner=lambda t: {"ran": False, "reason": "no network"})
+    ok("ISA-1022 NEGATIVE CONTROL: an unrunnable falsifier stays EXPIRED_UNTESTED (never a pass)",
+       negative_claim_report(_c1022, _r1022b, today="2026-12-05")["rows"][0]["verdict"] == "EXPIRED_UNTESTED")
+    _r1022c = tempfile.mkdtemp(prefix="nc1022c_")
+    retest_due_claims(_r1022c, today="2026-12-05", path=_c1022,
+                      runner=lambda t: {"ran": True, "result": {"verdict": "CLAIM_FALSIFIED"}})
+    _fz = negative_claim_report(_c1022, _r1022c, today="2026-12-05")
+    ok("⚑ ISA-1022 MUST-FIRE: a logged FALSIFIED verdict is an ERROR (the claim's gates must be rebuilt)",
+       _fz["rows"][0]["verdict"] == "FALSIFIED" and _fz["state"] == "FAIL", _fz["rows"])
+    _r1022d = tempfile.mkdtemp(prefix="nc1022d_")
+    _nd = retest_due_claims(_r1022d, today="2026-09-01", path=_c1022, runner=lambda t: 1 / 0)
+    ok("ISA-1022 NEGATIVE CONTROL: a claim not yet within one run of expiry is not re-tested", _nd["n_tested"] == 0, _nd)
 
     # ── ISA-0695: site semantics, dispositions, threshold classes, claim expiry (BS-0695 §15) ──
     def _site(body, fn="f", q="thing_gbp"):
@@ -3016,6 +3693,29 @@ def _selftest() -> int:
     _rat = {"POL": {"who_set_it": "Raj", "source": "decision", "what_would_falsify_it": "x", "revalidate_by": "2099-01-01"}}
     ok("ISA-0695 DECLARED_POLICY with full provenance and NO SD is OK/WARN - never UNMEASURED ('R3.11' is not in force)",
        threshold_class_verdict({"name": "POL", "value": 0.8, "basis_class": "DECLARED_POLICY"}, rationale=_rat)["severity"] in ("OK", "WARN"))
+    _rv = threshold_class_verdict({"name": "POL", "value": 0.8, "basis_class": "DECLARED_POLICY",
+                                   "expected_fire_rate_band": {"state": "REFUSED_FOR_POWER", "why": "fire_rate_history is empty - no fires to estimate a band from"}},
+                                  rationale=_rat)
+    ok("ISA-0709 (P10aa R12): a band declared REFUSED_FOR_POWER with a reason stays WARN and is reported as such, not UNDECLARED",
+       _rv["severity"] == "WARN" and "REFUSED_FOR_POWER" in _rv["why"] and "UNDECLARED" not in _rv["why"], _rv)
+    _rv2 = threshold_class_verdict({"name": "POL", "value": 0.8, "basis_class": "DECLARED_POLICY",
+                                    "expected_fire_rate_band": {"state": "REFUSED_FOR_POWER"}}, rationale=_rat)
+    ok("ISA-0709 MUST-FIRE: REFUSED_FOR_POWER without a reason is still read as UNDECLARED (a bare label is not an answer)",
+       "UNDECLARED" in _rv2["why"], _rv2)
+    _en = {"findings": [{"module": "mod_a", "constant": "X_TOL"}, {"module": "mod_a", "constant": "X_GATE"}, {"module": "mod_b", "constant": "X_NEW"}]}
+    _tri = {"X_TOL": {"module": "mod_a", "class": "NOT_A_CAPITAL_THRESHOLD", "reason": "a numeric tolerance of a two-derivation check"}}
+    _cv = threshold_coverage(ledger_names={"X_GATE"}, triage=_tri, enumerated=_en)
+    ok("ISA-0495 MUST-FIRE (P10aa R13): an enumerated constant neither registered, ledger-declared nor triaged FAILS coverage and is named",
+       _cv["state"] == "FAIL" and _cv["untriaged"] == ["mod_b.X_NEW"] and _cv["ledger"] == 1, _cv)
+    _tri2 = dict(_tri, X_NEW={"module": "mod_b", "class": "EVIDENCE_MINIMUM", "reason": "below it the quantity is UNMEASURED"})
+    ok("ISA-0495 NEGATIVE CONTROL: every enumerated constant registered / ledger / triaged -> PASS",
+       threshold_coverage(ledger_names={"X_GATE"}, triage=_tri2, enumerated=_en)["state"] == "PASS")
+    _tri3 = dict(_tri2, X_NEW={"module": "mod_b", "class": "CAPITAL", "reason": "x"})
+    ok("ISA-0495 MUST-FIRE: a triage row with an undeclared class or a thin reason is INVALID (never a pass)",
+       threshold_coverage(ledger_names={"X_GATE"}, triage=_tri3, enumerated=_en)["invalid_triage"] == ["X_NEW"])
+    _tri4 = dict(_tri2, GONE={"module": "mod_c", "class": "REPORTING_ONLY", "reason": "the constant was deleted last month"})
+    ok("ISA-0495: a triage row the enumerator no longer finds is reported STALE (WARN), not kept silently",
+       threshold_coverage(ledger_names={"X_GATE"}, triage=_tri4, enumerated=_en)["stale_triage"] == ["GONE"])
     ok("ISA-0695 MUST-FIRE: DECLARED_POLICY missing falsifier/revisit is RED (R13.1)",
        threshold_class_verdict({"name": "POL2", "value": 0.8, "basis_class": "DECLARED_POLICY"}, rationale=_rat)["severity"] == "RED")
     ok("ISA-0695 NEGATIVE CONTROL: a past revalidate_by is RED",

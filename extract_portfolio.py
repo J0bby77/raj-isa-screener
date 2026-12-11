@@ -582,6 +582,11 @@ def parse_portfolio(xlsx_path: str) -> dict:
     """
     Parses the AJ Bell ISA Portfolio xlsx and returns a structured dict.
     """
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('extract_portfolio', 'parse_portfolio')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
     wb = openpyxl.load_workbook(xlsx_path)
     ws = wb.active
     _account_ids = sorted(account_ids_in(ws.title))              # ISA-0779

@@ -965,6 +965,33 @@ def budget_available_reported(positions, budget_pct: float, max_concurrent: int 
     return out
 
 
+
+def available_for_total(budget_doc: Optional[dict], ticker: str) -> dict:
+    """ISA-0772 (03-Dec-2026) - the expected-loss headroom for a position's TOTAL target size.
+
+    ⚑ WHY. `available_pct` is the budget LESS every live commitment - including the held name's OWN. Sizing a held
+    binary's total target on it charged the position for itself: a resize to X came out smaller than opening the same
+    position at X, and vci_risk_budget.admit counted a top-up as a second independent bet (Sep run: admit(QBTS +0.16%,
+    open=[ABCL, QBTS]) -> DENY count cap 2). The total for a position may use the budget minus the OTHER positions'
+    commitments; a new name (no own commitment) gets exactly `available_pct`. A WITHHELD budget stays None (R4.3)."""
+    t = str(ticker or "").upper()
+    if not isinstance(budget_doc, dict):
+        return {"available_pct": None, "own_commitment_pct": None, "why": "no budget document - headroom UNKNOWN"}
+    avail, committed, bp = budget_doc.get("available_pct"), budget_doc.get("committed_pct"), budget_doc.get("budget_pct")
+    if avail is None or committed is None or bp is None:
+        return {"available_pct": None, "own_commitment_pct": None,
+                "why": "budget WITHHELD (%s) - resize headroom UNKNOWN, never assumed" % (budget_doc.get("why") or "unpriced")}
+    recs = (budget_doc.get("budget") or {}).get("commitments") or budget_doc.get("commitments") or []
+    own = 0.0
+    for r in recs:
+        if str(r.get("ticker") or "").upper() == t and r.get("commits_budget"):
+            own += float(r.get("commitment_pct") or 0.0)
+    tot = round(min(float(bp), max(float(bp) - (float(committed) - own), 0.0)), 6)
+    return {"available_pct": tot, "own_commitment_pct": round(own, 6), "ticker": t,
+            "basis": "budget %s - (committed %s - own %s) = %s (ISA-0772: a position is never charged for itself)"
+                     % (bp, committed, round(own, 6), tot)}
+
+
 def held_binary_budget(held, *, declared=None, budget_pct: float = 1.5,
                        max_concurrent: int = 2, root: Optional[str] = None) -> dict:
     """ISA-0706 — **THE ONE** held-binary L1 budget calculation, with an identity.
@@ -3036,6 +3063,23 @@ def _selftest():
     _n0548 += _selftest_isa0701(verbose=False)
     _n0548 += _selftest_isa0752(verbose=False)
     assert _n0548 >= 10, "the ISA-0548 control block must not be emptied by a refactor"
+    # ── ISA-0772 (03-Dec-2026): resize-to-X == open-at-X, both directions ──
+    _bd772 = {"budget_pct": 1.5, "committed_pct": 0.5, "available_pct": 1.0,
+              "budget": {"commitments": [{"ticker": "QBTS", "commitment_pct": 0.3, "commits_budget": True},
+                                         {"ticker": "ABCL", "commitment_pct": 0.2, "commits_budget": True}]}}
+    _bo772 = {"budget_pct": 1.5, "committed_pct": 0.2, "available_pct": 1.3,
+              "budget": {"commitments": [{"ticker": "ABCL", "commitment_pct": 0.2, "commits_budget": True}]}}
+    _rz = available_for_total(_bd772, "QBTS")["available_pct"]
+    _op = available_for_total(_bo772, "QBTS")["available_pct"]
+    assert _rz == _op == 1.3, ("ISA-0772 MUST-FIRE: resizing held QBTS to X uses the same headroom as opening it at X", _rz, _op)
+    _s_rz = vci_size_pct(p_thesis=0.5, L=0.6, budget_available_pct=_rz, evidence_state="CONFIRMED")
+    _s_op = vci_size_pct(p_thesis=0.5, L=0.6, budget_available_pct=_op, evidence_state="CONFIRMED")
+    assert _s_rz["w_vci_pct"] == _s_op["w_vci_pct"], ("ISA-0772 MUST-FIRE: resize-to-X == open-at-X size", _s_rz, _s_op)
+    assert available_for_total(_bd772, "NEWCO")["available_pct"] == 1.0, \
+        "ISA-0772 NEGATIVE CONTROL: a different security is NOT credited another position's commitment"
+    assert available_for_total(dict(_bd772, available_pct=None, committed_pct=None), "QBTS")["available_pct"] is None, \
+        "ISA-0772 NEGATIVE CONTROL: a WITHHELD budget stays None - a resize is never sized on an assumed headroom"
+    assert available_for_total(_bd772, "QBTS") == available_for_total(_bd772, "QBTS"), "ISA-0772: idempotent re-evaluation"
     # ⚑ NEGATIVE CONTROL: a HELD stock absent from the binary registry must be REFUSED, never
     #   read as not-a-binary — `false` is a declaration, absence means nobody has decided.
     # ── ISA-0925: the registry is read POINT IN TIME for a book date ──

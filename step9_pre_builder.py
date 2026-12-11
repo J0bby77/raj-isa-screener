@@ -346,8 +346,11 @@ def compute_decision_bucket(
     while preserving the tier field for downstream compatibility.
 
     Main watchlist:
-      T1 + no flags           → "Buy Now Candidate"
-      T1 + probation          → "Buy Now — Probation (score 60–69)"
+      T1 + no flags           → "T1 Qualified - engine decides capital"
+      T1 + probation          → "T1 Probation (score 60-69) - engine decides capital"
+      (ISA-0806/0814, Raj 09-Dec-2026: the entry level is REFERENCE ONLY under the capital engine - it never
+       overrides the tier and no bucket carries 'Buy Now' or entry-confirmation wording; legacy labels are kept as
+       action_language aliases for history.)
       T2                      → "Accumulate (Secondary Conviction)"
       T3                      → "Monitor / Watch"
       any + stale_score       → "Re-score Required"
@@ -386,18 +389,13 @@ def compute_decision_bucket(
     if ns < 60 and not probation_flag:
         return "Remove / Reject"
 
-    # Entry level still missing after entry_level_builder — surface as a process failure
-    if entry_missing:
-        return "Entry Level Required"
-
+    # ISA-0806/0814 (R16): a missing or provisional entry level is a REFERENCE-level state recorded on the row
+    # (entry_level_status), never a bucket - the binding price is the engine's economic maximum (receipt).
+    # `entry_missing` / `entry_provisional` stay in the signature for callers; they no longer change the label.
     if tier == "T1":
         if probation_flag:
-            return "Buy Now — Probation (score 60-69)"
-        # Provisional (pre-run auto-generated) entry levels can rank/tier but must
-        # be confirmed at Step 9/10 before deployment — never auto "Buy Now".
-        if entry_provisional:
-            return "Buy Now — Confirm Entry (Provisional)"
-        return "Buy Now Candidate"
+            return "T1 Probation (score 60-69) - engine decides capital"
+        return "T1 Qualified - engine decides capital"
     elif tier == "T2":
         return "Accumulate (Secondary Conviction)"
     else:
@@ -591,11 +589,10 @@ def nvidia_bypass_flag(acs_score: int | None, classification: str,
     if tier == "T3-A":
         return False
 
-    # >20% above entry: never eligible
-    above_20pct = (current_price is not None and entry_level is not None
-                    and current_price > entry_level * 1.20)
-    if above_20pct:
-        return False
+    # ISA-0806/0814 (R16, Raj 09-Dec-2026 'Reference-only'): the old '>20% above entry -> never eligible' test is
+    # REMOVED - entry levels are display-only and never decide a VCI tier (s14.6, assign_vci_tier); the flag only selects
+    # names for the abbreviated asymmetric case. Measured on the Dec-2026 step9_pre: 0 NVIDIA-class rows, 0 flips.
+    # current_price / entry_level stay in the signature for callers.
 
     # Must be ACS >= 85 and NVIDIA-CLASS
     if acs >= 85 and is_nvidia_class:
@@ -887,6 +884,21 @@ def _selftest() -> int:
        compute_decision_bucket("T3-A", "vci", acs_score=None, **_kw).startswith("ACS Unavailable"))
     ok("ISA-0792 NEGATIVE CONTROL: a real low ACS (52) is still 'Below VCI Threshold'",
        compute_decision_bucket("T3-A", "vci", acs_score=52, **_kw) == "Below VCI Threshold")
+    # ISA-0806/0814 (R16): no 'Buy Now' / entry wording; a missing or provisional entry never overrides the tier
+    _kw16 = dict(normalised_score=80, stale_score_flag=False, probation_flag=False, thesis_break_triggered=False)
+    _b16 = [compute_decision_bucket("T1", "main", entry_provisional=True, **_kw16),
+            compute_decision_bucket("T1", "main", entry_missing=True, **_kw16),
+            compute_decision_bucket("T1", "main", **_kw16)]
+    ok("ISA-0806 MUST-FIRE: T1 with a provisional / missing / approved entry is ONE label, no 'Buy Now' or entry wording",
+       len(set(_b16)) == 1 and "Buy Now" not in _b16[0] and "Entry" not in _b16[0] and _b16[0].startswith("T1 Qualified"))
+    ok("ISA-0806 NEGATIVE CONTROL: T2 stays 'Accumulate (Secondary Conviction)'",
+       compute_decision_bucket("T2", "main", **_kw16) == "Accumulate (Secondary Conviction)")
+    ok("ISA-0806 MUST-FIRE: NVIDIA-class ACS 90 at 2x its entry level is bypass-eligible (entry never gates)",
+       nvidia_bypass_flag(90, "NVIDIA-CLASS", "T1-A", 200.0, 100.0) is True)
+    ok("ISA-0806 NEGATIVE CONTROL: ACS 80 NVIDIA-class / ACS 90 non-NVIDIA / T3-A are not eligible",
+       not nvidia_bypass_flag(80, "NVIDIA-CLASS", "T1-A", 100.0, 100.0)
+       and not nvidia_bypass_flag(90, "PLATFORM", "T1-A", 100.0, 100.0)
+       and not nvidia_bypass_flag(90, "NVIDIA-CLASS", "T3-A", 100.0, 100.0))
     # B14-R04 (18-Oct-2026): fresh T1 receipt; cached booleans are diagnostic only
     ok("B14-R04 typed bool: 'true'/'FALSE'/1/0 parse; NaN/''/None/'maybe' -> None (UNKNOWN, never a pass)",
        [_typed_bool(x) for x in (True, "true", "FALSE", 1, 0, float("nan"), "", None, "maybe", 2)]
@@ -989,7 +1001,12 @@ def main():
                              "reports UNAVAILABLE rather than passing silently (R4.9).")
     parser.add_argument("--out",          required=True,
                         help="Output path for step9_pre_mmm_yyyy.json")
+    parser.add_argument("--as-of",        default=None,
+                        help="ISA-0803: the run's as-of date (YYYY-MM-DD) that screen sightings are counted at; "
+                             "default today. The pre-run passes its run date so a replay counts the same panel rows.")
     args = parser.parse_args()
+    _sightings_as_of = (datetime.strptime(args.as_of, "%Y-%m-%d").date() if args.as_of
+                        else datetime.now().date())
 
     # Load scored JSON
     with open(args.scored, encoding="utf-8") as f:
@@ -1193,14 +1210,15 @@ def main():
             # records arrived without it although score_panel held 2-5 sightings (MEDP 4, EXEL 4, NVDA 5).
             # Typed: an int is MEASURED from score_panel (unique run dates, spaced >= the D19 gap - a
             # repeated occurrence is not a new sighting); None is UNMEASURED (panel unreadable), never 0.
-            _ss_state = "CARRIED_FROM_RERANK"
-            if _ev_entry.get("screen_sightings") is None:
-                try:
-                    _ev_entry["screen_sightings"] = _t1.screen_sightings_from_panel(ticker)
-                except Exception:                                   # noqa: BLE001
-                    _ev_entry["screen_sightings"] = None
-                _ss_state = ("MEASURED_AT_PRODUCER" if _ev_entry["screen_sightings"] is not None
-                             else "UNMEASURED_PANEL_UNREADABLE")
+            # ⚑ ISA-0803 (07-Dec-2026): counted HERE for EVERY record at the run's as-of (point in time). The value a
+            #   weekly rerank stamped was counted on ITS day; it is kept only as a diagnostic when it differs.
+            _ss_carried = _ev_entry.get("screen_sightings")
+            try:
+                _ev_entry["screen_sightings"] = _t1.screen_sightings_from_panel(ticker, ref_date=_sightings_as_of)
+            except Exception:                                       # noqa: BLE001
+                _ev_entry["screen_sightings"] = None
+            _ss_state = ("MEASURED_AT_PRODUCER" if _ev_entry["screen_sightings"] is not None
+                         else "UNMEASURED_PANEL_UNREADABLE")
             # ⚑ B14-R04 / ISA-0616 residual (18-Oct-2026): entry qualification is a FRESH receipt bound to this
             #   run's input, definition and cutoff. The cached `t1_qualified` / `t1_gate_detail` on the watchlist
             #   entry (stamped by an earlier rerank) used to WIN whenever present, so a cached True could override a
@@ -1210,6 +1228,9 @@ def main():
             _t1_detail = _t1.evaluate(_ev_entry, ts)
             _t1_receipt = _t1_fresh_receipt(_t1_detail, _ev_entry, _t1_cached_q, _t1_cached_detail)
             base_record["screen_sightings_state"] = _ss_state
+            base_record["screen_sightings_as_of"] = _sightings_as_of.isoformat()
+            if _ss_carried is not None and _ss_carried != _ev_entry["screen_sightings"]:
+                base_record["screen_sightings_carried"] = _ss_carried
             base_record.update({
                 "t1_qualified":    bool(_t1_detail["t1_qualified"] is True),
                 "t1_receipt":      _t1_receipt,
@@ -1809,6 +1830,7 @@ def main():
         "_meta": {
             "month_label":               args.month_label,
             "produced_at":               datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "screen_sightings_as_of":    _sightings_as_of.isoformat(),           # ISA-0803
             "tier_boundary_t2_pct":      20,
             "vci_t2a_acs_threshold":     60,
             "vci_deployment_threshold":  75,

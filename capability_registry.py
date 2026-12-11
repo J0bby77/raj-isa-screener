@@ -54,6 +54,28 @@ from typing import Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SELF_MODULE = "capability_registry"
+# ⚑ ISA-1028 (P10w, 07-Dec-2026): modules that ASSURE the capital chain and so declare no capability of their own, by
+#   design. A row for capability_registry is unprovable (it excludes itself from the function universe, A12 - P10u
+#   withdrew CAP-capability_registry); capability_checks is the typed-evidence library the rows reference. Without this
+#   list every discussion preflight on them read 'R15.6 GAP: no capability DECLARED' (UNKNOWN). ONE home; the preflight
+#   reads it and reports a typed exemption naming the reason - never a silent PASS for any other module.
+ASSURANCE_EXEMPT = {
+    "capability_registry": "R15.6 registry itself: excludes itself from the function universe (A12); its correctness is "
+                           "its selftest + census, not a self-row",
+    "capability_checks": "typed CONSUMED/DECISION-EFFECTIVE evidence library: every row's check refs point here; it "
+                         "decides nothing and moves no capital",
+    # ISA-1035 (P10z, 08-Dec-2026): the R12.3 rationale-ledger battery - it ASSERTS every capital-gating constant's
+    #   declaration/form/analysis currency (verify() in the census and the pre-run); it decides and sizes nothing.
+    "isa_rationale_ledger": "R12.3 rationale-ledger battery: asserts declarations, form dispositions and analysis "
+                            "currency for every capital-gating constant; decides nothing and moves no capital",
+    # ISA-1038 (P10z R11, 08-Dec-2026): the R13.7 analysis-receipt module (accept/currency); assurance only.
+    "analysis_acceptance": "R13.7 analysis receipts: contract gaps, fingerprints, anchors and currency of accepted "
+                           "analyses; decides nothing and moves no capital",
+    # ISA-1046 (P10aa R13, 08-Dec-2026): the R4.14/R15.2 integrity battery (threshold, Q-question, negative-claim and
+    #   coverage reports + the _mark execution hook); it reports and reconciles, decides nothing and moves no capital.
+    "framework_integrity": "R4.14/R15.2 integrity battery: threshold/coverage/Q-question/negative-claim reports and the "
+                           "execution-mark hook; reports and reconciles, decides nothing and moves no capital",
+}
 STORE_REL = os.path.join("Dashboard", "state", "capability_registry.json")
 SCHEMA_VERSION = "1.0.0"
 

@@ -460,18 +460,20 @@ FUND_GATE_PCT       = (round(REQUIRED_RETURN_MID - 1.9, 1)
 
 # ── Doc B (New Capabilities) P2 constants — B1/B2/B3/B4/B7 ─────────────────────────────────
 DRAWDOWN_PROTOCOL_ACTIVE = True          # B1 — rollback: False (state file retained)
-DRAWDOWN_TRANCHES   = [10, 20, 30]       # B1 — OBSERVED crossing thresholds (% below the episode high). S3/B04
-                                         #   (Raj 10-Oct-2026): 10 -> 1 opportunity, 20 -> 2 more, 30 -> fresh review only.
-                                         #   No reserve division and no t30 purchase (B04-R09).
 DRAWDOWN_OPPORTUNITY_POLICY = {10: 1, 20: 2}   # S3/B04 — opportunities created per threshold (Raj 10-Oct-2026)
 DRAWDOWN_REVIEW_PCT = 30                 # S3/B04 — retain the three, trigger a fresh review; never a fourth opportunity
+DRAWDOWN_TRANCHES   = sorted(set(DRAWDOWN_OPPORTUNITY_POLICY) | {DRAWDOWN_REVIEW_PCT})   # [10, 20, 30]
+                                         # ISA-1033 (P10z R11): DERIVED mirror of the S3/B04 crossing thresholds (Raj
+                                         #   10-Oct-2026: 10 -> 1 opportunity, 20 -> 2 more, 30 -> fresh review only; no reserve
+                                         #   division, no t30 purchase - B04-R09). No reader: drawdown_monitor._thresholds()
+                                         #   derives the same set; consistency_check asserts equality (ISA-0288).
 DRAWDOWN_FUND_ROUTER_OVERFLOW = True     # P-D/ISA-0886 — when VUAG's approved 12.5% limit binds, the review's remaining
                                          #   capacity flows through the EXISTING fund router (capital_destination.allocate_funds,
                                          #   approved caps/bands, estimation-free ranking). Rollback: False -> VUAG-capped (S3).
 WHOLE_BOOK_RISK_METRIC = True            # P-D/ISA-0887 — the engine compares plans on post-action WHOLE-ISA GBP volatility when
                                          #   every held fund's weekly series qualifies. Rollback: False -> stock-sleeve GBP vol.
 DRAWDOWN_LOOKBACK   = 252                # B1/D9 — trailing-high window (VUAG GBP daily close)
-DRAWDOWN_BUFFER_GBP = 500.0              # B1/D11 — cash buffer excluded from the reserve
+DRAWDOWN_BUFFER_GBP = 500.0              # RETIRED AS A CONTROL 07-Dec-2026 (ISA-0286): no reader (pair_cash_reserve_is_single_topup_control); D23 is the single reserve
 MMF_SWEEP_MIN_GBP   = 1500.0             # B2/D14 — idle cash >= this AND no committed action
 MMF_SWEEP_IDLE_DAYS = 10                 #          within 10 trading days -> mechanical SWEEP line
 CASH_EQUIVALENT_TICKERS = ["CSH2.L", "ROYAL LONDON SHORT TERM MONEY MARKET"]  # B2 RESOLVED (Raj 18-Jul-26: money-market fund).
@@ -988,7 +990,10 @@ LISTING_POLICY_ACTIVE = True
 # declaration with a reason) - never by inference. Not referenced by any scoring function, so this
 # block does not move the identity it records.
 SCORE_DEFINITIONS = {
-    "de45dba8e650227c": {"id": "SD-2026-10-24", "status": "CURRENT", "since": "2026-10-24",
+    "f7ae850fcaee28d2": {"id": "SD-2026-12-08", "status": "CURRENT", "since": "2026-12-08",
+                         "basis": "P10ac R14 (ISA-1031/ISA-1062): PRICE_MOM_BLEND read by ONE reader (screener_core.price_mom_blend, no literal default, typed refusal) in compute_forward_axis and apply_cross_sectional_momentum; execution mark in _score_ticker. Semantics unchanged: on the frozen 04-Dec SP500 frame (311 rows) apply_cross_sectional_momentum restamps forward_axis_score and score_f_price_mom_blend IDENTICALLY under both definitions; changed functions exactly _score_ticker, apply_cross_sectional_momentum, compute_forward_axis + new price_mom_blend; referenced constants identical. Declared compatible with SD-2026-10-24 on that measurement",
+                         "compatible_with": ["de45dba8e650227c"]},
+    "de45dba8e650227c": {"id": "SD-2026-10-24", "status": "HISTORICAL", "since": "2026-10-24", "until": "2026-12-07",
                          "basis": "October P-C / B09-R04 (10-Oct audit): statement series are read NEWEST-FIRST BY COLUMN DATE (never provider column order); Part A revenue CAGR and the 5yr override use ELAPSED calendar time between the dated endpoints (revenue_cagr_basis '<n>yr_elapsed'), never a column count; quarterly YoY pairs by date (350-380 days); annual YoY only between adjacent fiscal years. Not declared compatible with SD-2026-09-23: a name with irregular, unsorted or gapped statement columns scores differently (that is the defect corrected)",
                          "compatible_with": []},
     "fb755e66c700ac43": {"id": "SD-2026-09-23", "status": "HISTORICAL", "since": "2026-09-23", "until": "2026-10-23",

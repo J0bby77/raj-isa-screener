@@ -75,6 +75,7 @@ PURGE_SET = (
 # PURGE_SET by accident.
 NEVER_PURGE = (
     "transaction_ledger.json", "decision_ledger.json", "score_panel.csv",
+    "override_records.jsonl",          # ISA-0819 (P10ag R17): the investor's declared override reasons - never purged
     "gate_variables.csv", "shadow_ledger.json", "watchlist_tickers.json",
     "calibration_registry.json", "vci_learning_store.json",
     # ISA-0026 (12-Aug-2026). The item register is the ONE store that cannot be rebuilt by

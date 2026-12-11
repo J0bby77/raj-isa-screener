@@ -400,7 +400,8 @@ def review(portfolio_path: str, *, root: Optional[str] = None, today: Optional[s
                 _lc_sizing = {"nav_gbp": float(nav), "min_entry_gbp": min_entry,
                               "rung_gbp": float(nav) * 0.035,
                               "risk_ceiling_gbp": (row.get("ceiling") or {}).get("ceiling_gbp"),
-                              "budget_available_pct": budget_available_pct,
+                              # ISA-0772: the successor's TOTAL target is never charged for the position's own commitment
+                              "budget_available_pct": _ps.available_for_total(budget_doc, tk).get("available_pct"),
                               "budget_calc_id": budget_calc_id,
                               "evidence_state": ev_states.get(tk)}
                 _lc_held = {"value_gbp": row["value_gbp"],
@@ -482,15 +483,20 @@ def review(portfolio_path: str, *, root: Optional[str] = None, today: Optional[s
                                                    "rung is set by evidence — a substituted "
                                                    "state would size on a guess (R4.3)" % tk)}
                     else:
+                        # ISA-0772: a held binary's size is its TOTAL target - headroom = budget less the OTHER
+                        #   positions' commitments (resize-to-X == open-at-X), never budget less itself.
+                        _aft = _ps.available_for_total(budget_doc, tk)
                         _sz = _ps.vci_size_pct(
                             p_thesis=_pri.get("p_thesis"), L=_pri.get("L"),
-                            budget_available_pct=budget_available_pct,
+                            budget_available_pct=_aft["available_pct"],
                             evidence_state=_ev)
+                        _sz["own_commitment_pct"] = _aft.get("own_commitment_pct")
                         _sz["evidence_state"] = _ev
                         _sz["prior_basis"] = _pri.get("basis")
                         # ISA-0706: the size names the ONE budget calculation it came from.
                         _sz["budget_calc_id"] = budget_calc_id
-                        _sz["budget_available_pct"] = budget_available_pct
+                        _sz["budget_available_pct"] = _aft["available_pct"]
+                        _sz["budget_available_pct_new_name"] = budget_available_pct
                         # judgement may only LOWER the evidence-earned rung (ISA-0466)
                         _cap = (row.get("thesis") or {})
                         if _cap.get("rung_out") and _cap.get("rung_in"):

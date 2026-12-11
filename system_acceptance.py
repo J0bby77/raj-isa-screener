@@ -258,6 +258,94 @@ def run_suite(name: str, root: str = HERE, timeout_s: int = 170) -> dict:
     return doc["suites"][name]
 
 
+# ⚑ ISA-0995 L3-L5 (06-Dec-2026, Raj: "never be blocked going forward"). On 5-Dec the SA campaign failed on data the pre-run
+#   had just committed, the acceptance was REJECTED at the review and December's new capital stayed blocked for a second month.
+REHEARSAL_REL = os.path.join("Dashboard", "state", "system_acceptance_rehearsal.json")
+REHEARSAL_VALID_DAYS = 8        # one weekly Friday cycle plus a day's slack; an older rehearsal is not evidence about this week
+RENEWAL_GRACE_DAYS = 3          # the renewal owed after an intersecting promotion: WARN inside this window, ERROR after it
+REHEARSAL_BUDGET_S = 150        # one host call (180 s ceiling) - the rehearsal resumes across calls
+
+
+def rehearse(root: str = HERE, budget_s: float = REHEARSAL_BUDGET_S, runner=None, today=None) -> dict:
+    """L3: run the SA suites not yet rehearsed this week on this build, within one call's budget. Never stages or writes an
+    acceptance. -> the rehearsal document {build_id, week_of, suites{}, state RUNNING|PASS|FAIL}."""
+    sys.path.insert(0, root)
+    import release_gate as rg
+    v = rg.verify_live(root)
+    today = today or datetime.date.today()
+    p = os.path.join(root, REHEARSAL_REL)
+    doc = json.load(open(p)) if os.path.exists(p) else {}
+    fresh = (doc.get("build_id") == v.get("build_id") and doc.get("started_on")
+             and (today - datetime.date.fromisoformat(doc["started_on"])).days < 7)
+    if not fresh or doc.get("state") in ("PASS", "FAIL"):
+        doc = {"build_id": v.get("build_id"), "started_on": today.isoformat(), "suites": {}, "state": "RUNNING"}
+    t0 = time.time()
+    for name, argv, token in SUITES:
+        if name in doc["suites"]:
+            continue
+        if time.time() - t0 > budget_s:
+            break
+        if runner is not None:
+            ok, out = runner(name)
+        else:
+            try:
+                r = subprocess.run([sys.executable] + argv, cwd=root, capture_output=True, text=True,
+                                   timeout=max(30, int(budget_s - (time.time() - t0)) + 20),
+                                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+                out = (r.stdout or "") + (r.stderr or "")
+                ok = (token in out) and r.returncode == 0
+            except subprocess.TimeoutExpired:
+                out, ok = "TIMEOUT", False
+        doc["suites"][name] = {"pass": ok, "tail": out[-400:], "at": time.time()}
+    if len(doc["suites"]) == len(SUITES):
+        doc["state"] = "PASS" if all(s["pass"] for s in doc["suites"].values()) else "FAIL"
+        doc["completed_on"] = today.isoformat()
+        doc["failed"] = sorted(n for n, s in doc["suites"].items() if not s["pass"])
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    json.dump(doc, open(p, "w"), indent=1)
+    return doc
+
+
+def acceptance_health(root: str = HERE, today=None, _cur=None, _receipt=None) -> dict:
+    """L3-L5 in one read: -> {state OK|WARN|ERROR, findings[...]}. ERROR = a failed rehearsal, a REJECTED latest record, or a
+    renewal owed past the grace window after an intersecting promotion; WARN = renewal owed inside the window or no current
+    rehearsal. Never raises (monitoring)."""
+    today = today or datetime.date.today()
+    f = []
+    try:
+        cur = _cur if _cur is not None else current(root)
+        recs = [r for r in records(root) if (r.get("path_id") or DEFAULT_PATH) == DEFAULT_PATH]
+        if recs and recs[-1].get("state") == "REJECTED":
+            f.append(("ERROR", "ISA-0995 L5: the latest SYSTEM_ACCEPTANCE %s is REJECTED (failed checks: %s) - new capital stays "
+                      "blocked until it is renewed ACCEPTED" % (recs[-1].get("sa_id"),
+                      [c.get("check") for c in recs[-1].get("checks") or [] if not c.get("pass")][:6])))
+        if cur.get("state") != "CURRENT":
+            if _receipt is not None:
+                rc = _receipt
+            else:
+                sys.path.insert(0, root)
+                import release_gate as rg
+                rc = rg.load_receipt(root) or {}
+            promoted = rc.get("promoted_on")
+            age = (today - datetime.date.fromisoformat(promoted)).days if promoted else None
+            sev = "ERROR" if (age is None or age > RENEWAL_GRACE_DAYS) else "WARN"
+            f.append((sev, "ISA-0995 L4: SYSTEM_ACCEPTANCE renewal owed - acceptance is %s since %s was promoted on %s (%s day(s); "
+                      "grace %d): run the six suites + --finalize --write, then re-open the control" % (
+                      cur.get("state"), rc.get("build_id"), promoted, age, RENEWAL_GRACE_DAYS)))
+        p = os.path.join(root, REHEARSAL_REL)
+        rh = json.load(open(p)) if os.path.exists(p) else {}
+        if rh.get("state") == "FAIL":
+            f.append(("ERROR", "ISA-0995 L3: the SA rehearsal of %s FAILED %s on current LIVE data - the next acceptance would be "
+                      "REJECTED; fix before the pre-run" % (rh.get("completed_on"), rh.get("failed"))))
+        elif not rh.get("completed_on") or (today - datetime.date.fromisoformat(rh["completed_on"])).days > REHEARSAL_VALID_DAYS:
+            f.append(("WARN", "ISA-0995 L3: no completed SA rehearsal in the last %d days (last %s)" % (
+                      REHEARSAL_VALID_DAYS, rh.get("completed_on"))))
+    except Exception as exc:                                            # noqa: BLE001
+        f.append(("WARN", "ISA-0995: acceptance health unreadable (%s: %s)" % (type(exc).__name__, exc)))
+    st = "ERROR" if any(s == "ERROR" for s, _m in f) else ("WARN" if f else "OK")
+    return {"state": st, "findings": [{"severity": s, "message": m} for s, m in f]}
+
+
 def finalize(month: str, root: str = HERE, write: bool = False) -> dict:
     try:
         from framework_integrity import _mark as _fi_mark
@@ -418,12 +506,70 @@ def _selftest() -> int:
         rg.verify_live = _orig
     ok("ISA-0828: a root with NO Trusted receipt is UNGOVERNED_ROOT (fixture book), never CURRENT",
        acceptance_currency("SA-X", e)["state"] == "UNGOVERNED_ROOT")
+    fails.extend(_selftest_0995())          # ISA-0995 L3-L5 - BEFORE the verdict line
     print("system_acceptance selftest: %d FAIL(s)" % len(fails))
     return len(fails)
 
 
+def _selftest_0995() -> list:
+    """ISA-0995 L3-L5 must-fires and negative controls (hermetic)."""
+    import tempfile
+    fails = []
+    def ok(n, c):
+        print(("PASS " if c else "FAIL ") + n)
+        if not c:
+            fails.append(n)
+    import release_gate as rg
+    _o = rg.verify_live
+    d = tempfile.mkdtemp(prefix="sa0995_")
+    os.makedirs(os.path.join(d, "Dashboard", "state"))
+    try:
+        rg.verify_live = lambda root=None, receipt=None: {"state": "TRUSTED", "build_id": "TB-R"}
+        _calls = []
+        def _run(name):
+            _calls.append(name)
+            return (name != "campaign"), "fixture"
+        r1 = rehearse(d, budget_s=1e9, runner=_run, today=datetime.date(2026, 12, 11))
+        ok("⚑ ISA-0995 L3 MUST-FIRE: a rehearsal whose campaign fails on today's data reads FAIL naming it",
+           r1["state"] == "FAIL" and r1["failed"] == ["campaign"] and len(_calls) == len(SUITES))
+        h = acceptance_health(d, today=datetime.date(2026, 12, 11), _cur={"state": "CURRENT"}, _receipt={})
+        ok("⚑ ISA-0995 L3/L5 MUST-FIRE: a failed rehearsal is an ERROR the same day", h["state"] == "ERROR")
+        r2 = rehearse(d, budget_s=1e9, runner=lambda n: (True, "ok"), today=datetime.date(2026, 12, 18))
+        ok("ISA-0995 L3 NEGATIVE CONTROL: an all-pass rehearsal reads PASS", r2["state"] == "PASS")
+        ok("ISA-0995 L3 NEGATIVE CONTROL: a current acceptance + a passing rehearsal is OK",
+           acceptance_health(d, today=datetime.date(2026, 12, 18), _cur={"state": "CURRENT"}, _receipt={})["state"] == "OK")
+        rp = rehearse(d, budget_s=-1, runner=lambda n: (True, "ok"), today=datetime.date(2026, 12, 25))
+        ok("ISA-0995 L3: a call out of budget leaves the rehearsal RUNNING (resumable), never PASS",
+           rp["state"] == "RUNNING" and not rp["suites"])
+        hw = acceptance_health(d, today=datetime.date(2026, 12, 19), _cur={"state": "INVALIDATED"},
+                               _receipt={"build_id": "TB-R", "promoted_on": "2026-12-18"})
+        ok("ISA-0995 L4: renewal owed inside the grace window is a WARN", hw["state"] == "WARN")
+        he = acceptance_health(d, today=datetime.date(2026, 12, 23), _cur={"state": "INVALIDATED"},
+                               _receipt={"build_id": "TB-R", "promoted_on": "2026-12-18"})
+        ok("⚑ ISA-0995 L4 MUST-FIRE: renewal still owed after the grace window is an ERROR", he["state"] == "ERROR")
+        with open(_store(d), "a") as fh:
+            fh.write(json.dumps({"state": "REJECTED", "sa_id": "SA-R", "path_id": DEFAULT_PATH,
+                                 "checks": [{"check": "campaign", "pass": False}]}) + "\n")
+        hr = acceptance_health(d, today=datetime.date(2026, 12, 18), _cur={"state": "CURRENT"}, _receipt={})
+        ok("⚑ ISA-0995 L5 MUST-FIRE: a REJECTED latest record is an ERROR naming the failed check",
+           hr["state"] == "ERROR" and "campaign" in hr["findings"][0]["message"])
+    finally:
+        rg.verify_live = _o
+    return fails
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if "--rehearse" in argv:                                            # ISA-0995 L3
+        r = rehearse(HERE)
+        print(json.dumps({k: r.get(k) for k in ("build_id", "started_on", "state", "failed")}, default=str))
+        print("SA_REHEARSAL %s %d/%d" % ("COMPLETE " + r["state"] if r["state"] in ("PASS", "FAIL") else "RUNNING",
+                                         len(r["suites"]), len(SUITES)))
+        return 0 if r["state"] != "FAIL" else 1
+    if "--health" in argv:
+        h = acceptance_health(HERE)
+        print(json.dumps(h, indent=1))
+        return 0 if h["state"] != "ERROR" else 1
     if "--selftest" in argv:
         return 1 if _selftest() else 0
     if "--current" in argv:

@@ -67,7 +67,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STORE = os.path.join(os.environ.get("ISA_OUT", HERE), "stock_weekly_returns.json")
 
 TARGET_WEEKS = 104
-MIN_WEEKS = 52
+# ⚑ ISA-1047 (P10aa R13, Raj 08-Dec 'Derive it now'): the minimum is READ from its one home (isa_policy.RISK_MIN_WEEKS, ISA-0680) - it
+#   was a second literal 52, so the email coverage labels could drift from the covariance gate the day the minimum changed.
+import isa_policy as _pol_1047                          # noqa: E402 - R4.7: an unimportable policy fails
+MIN_WEEKS = int(_pol_1047.RISK_MIN_WEEKS)
 # P1.6 - a name unobserved for longer than this reads STALE and is EXCLUDED from the matrix.
 STALE_WEEKS = 2
 SCHEMA_VERSION = 3
@@ -772,6 +775,7 @@ def _selftest_0756():
 
 def _selftest():
     _selftest_0756()                          # ISA-0756 freshness contract (clock-injected, T-1/T/T+1)
+    assert MIN_WEEKS == int(_pol_1047.RISK_MIN_WEEKS), "ISA-1047: MIN_WEEKS must be isa_policy.RISK_MIN_WEEKS (one home)"
     import tempfile
     global STORE
     STORE = os.path.join(tempfile.mkdtemp(), "s.json")

@@ -341,6 +341,10 @@ BASIS_ENTRY = "ENTRY_CONTEMPORANEOUS"
 BASIS_REUNDERWRITTEN = "CURRENT_REUNDERWRITTEN"
 CONTRACT_BASES = (BASIS_ENTRY, BASIS_REUNDERWRITTEN)
 NOT_CAPTURED = "NOT_CAPTURED_CONTEMPORANEOUSLY"
+# ISA-0983 (P10ag R17): the 04-Oct-2026 review was the first to write a thesis contract at selection. A direct stock FIRST
+# bought on/after this date must carry a contract; earlier holdings stay typed NOT_CAPTURED_CONTEMPORANEOUSLY (R7.5 - a
+# thesis is never reconstructed after the fact). One home; read by consistency_check.pair_held_thesis_contract_coverage.
+CONTRACT_REGIME_START = "2026-10-04"
 COND_KINDS = ("QUANTITATIVE", "EVENT", "QUALITATIVE")
 COND_RESULTS = ("CLEAR", "WATCH", "BROKEN", "UNKNOWN")
 OPERATORS = ("<", "<=", ">", ">=", "==", "!=")

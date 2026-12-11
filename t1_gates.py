@@ -144,10 +144,17 @@ def screen_sightings_from_panel(ticker, panel_path=None, ref_date=None):
         window = int(_c("EVIDENCE_SIGHTING_WINDOW_DAYS", 45))
         gap = int(_c("EVIDENCE_SIGHTING_GAP_DAYS", 7))
         t = str(ticker).strip().upper()
+        # ⚑ ISA-0803 (07-Dec-2026): only SCHEDULED SCREENS are sightings. The monthly pre-run's own re-rank logs
+        #   WATCHLIST_RERANK rows for every watchlist name, so the framework re-reading its own list was counted as an
+        #   independent observation (Dec-2026: 31 of 78 counts inflated, 5 names certified by it alone). Same
+        #   exclusion as capture_screen_artefacts (ISA-Q): rerank and ad-hoc paths are not screens.
+        excluded = {str(g).upper() for g in _c("EVIDENCE_SIGHTING_EXCLUDED_GROUPS", ("WATCHLIST_RERANK", "ADHOC"))}
         dates = set()
         with open(panel_path, encoding="utf-8", newline="") as f:
             for row in csv.DictReader(f):
                 if str(row.get("ticker", "")).strip().upper() != t:
+                    continue
+                if str(row.get("group", "")).strip().upper() in excluded:
                     continue
                 d = str(row.get("run_date", ""))[:10]
                 try:
@@ -411,6 +418,11 @@ def evidence(entry, scored_row=None, ref_date=None):
     Sightings route: screen_sightings >= EVIDENCE_SIGHTING_MIN (>=7d apart, from score_panel).
     ⚑ It CERTIFIES; it does not size. `position_sizing.target_pct(evidence_state)` is the one
     home for how big a position is (ISA-0442)."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('t1_gates', 'evidence')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
     e = entry or {}
     s = scored_row or {}
 
@@ -652,6 +664,29 @@ def _selftest():
     assert n == 2, n   # 01-Jul counts, 03-Jul too close (<7d), 10-Jul counts, May out of window
     os.unlink(pth)
     assert screen_sightings_from_panel("XXX", "/nonexistent.csv") is None
+    # ⚑ ISA-0803 (07-Dec-2026): repeated sightings are NOT independent observations; the count is point in time.
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as f:
+        f.write("run_date,group,ticker\n"
+                "2026-10-01,NASDAQ,DUP\n2026-10-01,SP500,DUP\n2026-10-01,NASDAQ,DUP\n"     # one date, three rows
+                "2026-10-07,NASDAQ,GAP\n2026-10-01,NASDAQ,GAP\n"                           # 6 days apart
+                "2026-10-08,NASDAQ,SEV\n2026-10-01,NASDAQ,SEV\n"                           # exactly 7 days
+                "2026-10-01,NASDAQ,FUT\n2026-10-20,NASDAQ,FUT\n"                           # 2nd row after as-of
+                "2026-09-01,NASDAQ,EDG\n2026-08-31,NASDAQ,OUT\n"                           # 45 / 46 days back
+                "2026-10-01,NASDAQ,RR\n2026-10-10,WATCHLIST_RERANK,RR\n2026-10-12,ADHOC,RR\n"   # self-generated rows
+                "2026-10-01,SP500,SC\n2026-10-10,STOXX600,SC\n")                           # two scheduled screens
+        pth = f.name
+    _r = date(2026, 10, 16)
+    assert screen_sightings_from_panel("DUP", pth, ref_date=_r) == 1, "ISA-0803 MUST-FIRE: same-date rows are ONE sighting"
+    assert screen_sightings_from_panel("GAP", pth, ref_date=_r) == 1, "ISA-0803 MUST-FIRE: < 7 days apart is ONE sighting"
+    assert screen_sightings_from_panel("SEV", pth, ref_date=_r) == 2, "ISA-0803 NEGATIVE: exactly 7 days apart is two"
+    assert screen_sightings_from_panel("FUT", pth, ref_date=_r) == 1, "ISA-0803 MUST-FIRE: a row after the as-of is not seen"
+    assert screen_sightings_from_panel("FUT", pth, ref_date=date(2026, 10, 30)) == 2, "ISA-0803: point in time - later as-of sees it"
+    assert screen_sightings_from_panel("EDG", pth, ref_date=_r) == 1, "ISA-0803: 45 days back is inside the window"
+    assert screen_sightings_from_panel("OUT", pth, ref_date=_r) == 0, "ISA-0803: 46 days back is outside (0, measured)"
+    assert screen_sightings_from_panel("RR", pth, ref_date=_r) == 1, \
+        "ISA-0803 MUST-FIRE: the pre-run's own WATCHLIST_RERANK row (and ADHOC) is not a screen sighting"
+    assert screen_sightings_from_panel("SC", pth, ref_date=_r) == 2, "ISA-0803 NEGATIVE: two scheduled screens 9 days apart count two"
+    os.unlink(pth)
     # D-24 (09-Aug-2026): er_status == "unmeasured" is NO_DATA (pass + flagged), never a pass on
     # a fabricated number — and never eligible for `full` size however high er_confidence reads.
     um = evaluate(dict(base, expected_return_12_24m=4.0, er_status="unmeasured",

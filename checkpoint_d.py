@@ -106,6 +106,22 @@ def no_addition_basis(new_capital_control, decision_receipt, engine_authority="S
             "why": "authorised receipt %s selected %s under an OPEN control" % (rr.get("receipt_id"), sel)}
 
 
+def case_loop_state(decision_receipt) -> dict:
+    """ISA-1000: did the Step 10.0 typed case loop run? Read from the ONE receipt's case_scope (outstanding +
+    decision_relevant_pending). -> {state RUN|INCOMPLETE|UNKNOWN, n_outstanding, outstanding, receipt_id, why}."""
+    rv = decision_receipt if isinstance(decision_receipt, dict) else {"state": "ABSENT"}
+    rr = rv.get("receipt") or {}
+    cs = rr.get("case_scope")
+    if rv.get("state") != "VALID" or not isinstance(cs, dict):
+        return {"state": "UNKNOWN", "n_outstanding": None, "outstanding": None, "receipt_id": rr.get("receipt_id"),
+                "why": "receipt %s has no readable case_scope (verification %s) - the loop cannot be shown to have run"
+                       % (rr.get("receipt_id"), rv.get("state"))}
+    out = sorted({str(t).upper() for t in (cs.get("outstanding") or [])} |
+                 {str(t).upper() for t in (cs.get("decision_relevant_pending") or [])})
+    return {"state": "INCOMPLETE" if out else "RUN", "n_outstanding": len(out), "outstanding": out,
+            "receipt_id": rr.get("receipt_id"), "why": None}
+
+
 FUND_NET_TOL_GBP = 1.0   # arithmetic tolerance on net fund flows (rounding of broker amounts) - NOT an economic margin
 
 
@@ -177,7 +193,7 @@ def _appetite_permission(guard, receipt_id, decision_approval, risk_root=None):
 def validate_checkpoint_d(top5, decision, comparative_cases, logged_tickers, log_all_n=LOG_ALL_N,
                           step9_records=None, factor_state=None, opportunity_set=None,
                           new_capital_control=None, decision_receipt=None, engine_authority="SHADOW",
-                          fund_max_gbp=None, router_summary=None, risk_root=None):
+                          fund_max_gbp=None, router_summary=None, risk_root=None, issuer_review=None):
     """Return {passed, blocks, chosen, top5}.
       top5              : ordered list of the top T1 tickers (Fix Pack A4: ALL T1 qualify;
                           cases capped at 5 by the deploy-Source tiebreak — this is that list)
@@ -190,6 +206,11 @@ def validate_checkpoint_d(top5, decision, comparative_cases, logged_tickers, log
                           decision["documented_causes"][ticker] or the step9 record itself).
       falsification    : optional {ticker: statement} — tick (6). See _tick6 below.
     Any non-empty `blocks` list means the decision is BLOCKED."""
+    try:                                                                # ISA-0969 (P10w): CAP-checkpoint_d_gate producer
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('checkpoint_d', 'validate_checkpoint_d')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the gate
+        pass
     blocks = []
     top5 = [str(t).strip().upper() for t in (top5 or []) if str(t).strip()][:REQUIRED_TOP]
     cases = {str(k).strip().upper(): v for k, v in (comparative_cases or {}).items()}
@@ -521,9 +542,35 @@ def validate_checkpoint_d(top5, decision, comparative_cases, logged_tickers, log
             _appetite_tick["state"] = "APPROVED"
             _appetite_tick["approved_by"] = _ap14.get("approved_by")
 
+    # (15) ISA-1000 (Raj 06-Dec-2026 'Always write them up'): THE CASE LOOP IS MANDATORY EVERY MONTH. On 6-Dec the review
+    #      skipped 8 required case write-ups because the control blocked new capital; a block cleared mid-month then has no
+    #      cases to decide on and January inherits a stale backlog. NO_STOCK_ADDITION is refused while any required case is
+    #      outstanding - on every basis, CONTROL_BLOCKS included; under engine LIVE an unestablished loop refuses too (R4.3).
+    _cl = case_loop_state(decision_receipt)
+    if _nsa is not None:
+        if _cl["state"] == "INCOMPLETE":
+            blocks.append("tick 15 (ISA-1000): %d required case(s) outstanding %s on receipt %s - the Step 10.0 case loop is "
+                          "MANDATORY every month, including under a blocking control (basis %s); write them before "
+                          "recording NO_STOCK_ADDITION" % (_cl["n_outstanding"], _cl["outstanding"], _cl["receipt_id"], _nsa.get("basis")))
+        elif _cl["state"] == "UNKNOWN" and engine_authority == "LIVE":
+            blocks.append("tick 15 (ISA-1000): the case loop cannot be established - %s; put \"month\" in the spec and "
+                          "re-form the receipt (Step 10.0b) before recording NO_STOCK_ADDITION" % _cl["why"])
+
+    # (16) ISA-0996 (Raj 05-Dec-2026 'my held stocks should be thoroughly reviewed every month, without fail'; BuildSpec
+    #      approved 10-Dec): issuer_freshness.review_completeness - every held direct stock carries a Step 5.0 issuer review
+    #      or a typed per-name exception. ABSENT / INCOMPLETE / UNREADABLE BLOCK. The production CLI always supplies the
+    #      verdict; a library call that passes none records NOT_EVALUATED (the CLI is the gate).
+    _irt = {"state": "NOT_EVALUATED", "why": "no issuer_review verdict passed (library call)"}
+    if issuer_review is not None:
+        _irt = {k: issuer_review.get(k) for k in ("state", "ok", "n_reviewed", "n_exceptions", "missing", "missing_gbp",
+                                                  "excepted", "why")}
+        if not issuer_review.get("ok"):
+            blocks.append("tick 16 (ISA-0996): held-book issuer review %s - %s. Run Step 5.0 for every held direct stock "
+                          "(python3 issuer_freshness.py --write-reviews ...) or record a typed exception "
+                          "(--add-exception) before any Step 10 decision" % (issuer_review.get("state"), issuer_review.get("why")))
     return {"passed": not blocks, "blocks": blocks, "chosen": sorted(chosen_set) or None, "top5": top5,
             "contest_basis": contest_basis, "fund_leg": _fl, "factor_tick": _factor_tick,
-            "appetite_tick": _appetite_tick, "no_stock_addition": _nsa}
+            "appetite_tick": _appetite_tick, "no_stock_addition": _nsa, "case_loop": _cl, "issuer_review_tick": _irt}
 
 
 def factor_state_from_receipt(receipt_verification):
@@ -1043,64 +1090,124 @@ def _selftest() -> int:
     assert _fund_max({"fund_max_gbp": 7}) == 7.0 and _opportunity_set({}) is None and _router_summary({}) is None, \
         "NEGATIVE CONTROL (ISA-0917): a spec that names nothing reads nothing"
     _sh17.rmtree(_d17, ignore_errors=True)
-    print("checkpoint_d selftest OK (ISA-0607 tick 7 + ISA-0608 tick 8 + ISA-0616 tick 9 + ISA-0807 tick 10 + ISA-0804 tick 11 + ISA-0867 tick 12 + ISA-0868 binding + ISA-0912 NO_STOCK_ADDITION: must-fire, negative control, absent verdict + ISA-0917 archive-aware spec inputs)")
+    # ── ISA-1000: the case loop is mandatory every month; Checkpoint-D refuses NO_STOCK_ADDITION while cases are outstanding ──
+    _blk1000 = {"state": "BLOCK_NEW_STOCK_CAPITAL", "blocks_new_stock_capital": True, "record_id": "NCC-T"}
+    _nd1000 = {"chosen_action": NO_STOCK_ADDITION, "no_addition_reason": "new capital control blocks: SA rejected (fixture text)",
+               "pairwise": {t: "blocked by the control" for t in ("AAA", "BBB", "CCC", "DDD", "EEE")}}
+    _n1000 = ["AAA", "BBB", "CCC", "DDD", "EEE"]
+    def _rc1000(outstanding):
+        return {"state": "VALID", "receipt": {"receipt_id": "R-1000", "state": "RESEARCH_PENDING", "capital_authorised": False,
+                                               "selected_actions": [], "case_scope": {"required_full_cases": list(_n1000),
+                                                                                      "outstanding": outstanding,
+                                                                                      "decision_relevant_pending": []}}}
+    _c1000 = {t: "case" for t in _n1000}
+    _x1 = validate_checkpoint_d(_n1000, _nd1000, _c1000, _n1000, new_capital_control=_blk1000,
+                                decision_receipt=_rc1000(["AAA", "BBB"]), engine_authority="LIVE")
+    assert not _x1["passed"] and any("ISA-1000" in b for b in _x1["blocks"]) and _x1["case_loop"]["state"] == "INCOMPLETE", \
+        ("⚑ ISA-1000 MUST-FIRE: BLOCK + RESEARCH_PENDING + cases outstanding -> Checkpoint-D refuses NO_STOCK_ADDITION", _x1)
+    _x2 = validate_checkpoint_d(_n1000, _nd1000, _c1000, _n1000, new_capital_control=_blk1000,
+                                decision_receipt=_rc1000([]), engine_authority="LIVE")
+    assert _x2["passed"] and _x2["case_loop"]["state"] == "RUN" and _x2["no_stock_addition"]["state"] == "ACCEPTED", \
+        ("ISA-1000 NEGATIVE CONTROL: all cases complete -> NO_STOCK_ADDITION under a block passes", _x2)
+    _x3 = validate_checkpoint_d(_n1000, _nd1000, _c1000, _n1000, new_capital_control=_blk1000,
+                                decision_receipt={"state": "STALE"}, engine_authority="LIVE")
+    assert not _x3["passed"] and _x3["case_loop"]["state"] == "UNKNOWN", \
+        ("⚑ ISA-1000 MUST-FIRE: under LIVE an unestablished case loop refuses NO_STOCK_ADDITION (R4.3)", _x3)
+    # ISA-0996 tick 16: must-fire + negative controls through the REAL validator
+    _c16 = {"NTAP": "case"}
+    _d16 = {"chosen_tickers": [], "chosen_action": "HOLD", "pairwise": {}}
+    _r16a = validate_checkpoint_d([], _d16, _c16, [], issuer_review={"state": "ABSENT", "ok": False, "why": "no Step 5.0 file"})
+    assert any(b.startswith("tick 16 (ISA-0996)") for b in _r16a["blocks"]), "MUST-FIRE ISA-0996: ABSENT blocks Checkpoint-D"
+    _r16b = validate_checkpoint_d([], _d16, _c16, [], issuer_review={"state": "INCOMPLETE", "ok": False, "missing": ["QBTS"]})
+    assert any("tick 16" in b for b in _r16b["blocks"]), "MUST-FIRE ISA-0996: INCOMPLETE blocks Checkpoint-D"
+    _r16c = validate_checkpoint_d([], _d16, _c16, [], issuer_review={"state": "COMPLETE_WITH_EXCEPTIONS", "ok": True})
+    assert not any("tick 16" in b for b in _r16c["blocks"]) and _r16c["issuer_review_tick"]["state"] == "COMPLETE_WITH_EXCEPTIONS", \
+        "NEGATIVE CONTROL ISA-0996: a covered book (typed exceptions) does not block"
+    _r16d = validate_checkpoint_d([], _d16, _c16, [])
+    assert _r16d["issuer_review_tick"]["state"] == "NOT_EVALUATED" and not any("tick 16" in b for b in _r16d["blocks"]), \
+        "NEGATIVE CONTROL ISA-0996: a library call with no verdict records NOT_EVALUATED (the CLI supplies it)"
+    print("checkpoint_d selftest OK (ISA-0996 tick 16 must-fire + negatives; ISA-0607 tick 7 + ISA-0608 tick 8 + ISA-0616 tick 9 + ISA-0807 tick 10 + ISA-0804 tick 11 + ISA-0867 tick 12 + ISA-0868 binding + ISA-0912 NO_STOCK_ADDITION: must-fire, negative control, absent verdict + ISA-0917 archive-aware spec inputs)")
     return 0
+
+
+def _flush_review_ledger():
+    """ISA-0969 (P10w): bind this CLI process's marks to the open review receipt and flush (one helper:
+    framework_integrity.flush_review_cli; the receipts are read HERE, lazily). Never raises."""
+    try:
+        import framework_integrity as _fi_rv
+
+        def _rd():
+            import task_authority as _ta_rv
+            return _ta_rv.read_ledger(os.path.dirname(os.path.abspath(__file__)))
+        _fi_rv.flush_review_cli(_rd)
+    except Exception as exc:                                            # noqa: BLE001
+        print("EXECUTION_LEDGER FLUSH_FAILED - %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
 
 
 def main():
     if "--selftest" in sys.argv:
         sys.exit(_selftest())
-    ap = argparse.ArgumentParser(description="Step-10 BLOCKING Checkpoint-D gate (E5).")
-    ap.add_argument("--spec", required=True,
-                    help="JSON: {top5:[...], decision:{chosen_ticker, chosen_action, pairwise:{}}, "
-                         "comparative_cases:{}, logged_tickers:[...]}")
-    a = ap.parse_args()
-    with open(a.spec, encoding="utf-8") as fh:
-        s = json.load(fh)
-    # ISA-0807: the production CLI reads the LIVE control at run time (it may be set after the
-    # pre-run bundle was written). A failure to read it is UNKNOWN, which tick 10 treats as BLOCK.
-    try:
-        import new_capital_control as _ncc_m
-        _ncc = _ncc_m.status()
-    except Exception as _ncc_e:                                         # noqa: BLE001
-        _ncc = {"state": "UNKNOWN", "blocks_new_stock_capital": True,
-                "failed_contracts": ["control unreadable: %s" % _ncc_e]}
-    # ISA-0804: the ONE Capital Decision Receipt, verified against the CURRENT inputs (hash-bound).
-    try:
-        import isa_policy as _pol_e
-        _cea = _pol_e.V2_FLAGS.get("capital_engine_authority", "SHADOW")
-    except Exception:                                                   # noqa: BLE001
-        _cea = "SHADOW"
-    _rcv = {"state": "ABSENT", "why": "spec names no month"}
-    if s.get("month"):
+    try:                                                                # ISA-0969: flush on every exit
+        ap = argparse.ArgumentParser(description="Step-10 BLOCKING Checkpoint-D gate (E5).")
+        ap.add_argument("--spec", required=True,
+                        help="JSON: {top5:[...], decision:{chosen_ticker, chosen_action, pairwise:{}}, "
+                             "comparative_cases:{}, logged_tickers:[...]}")
+        a = ap.parse_args()
+        with open(a.spec, encoding="utf-8") as fh:
+            s = json.load(fh)
+        # ISA-0807: the production CLI reads the LIVE control at run time (it may be set after the
+        # pre-run bundle was written). A failure to read it is UNKNOWN, which tick 10 treats as BLOCK.
         try:
-            import capital_decision_engine as _cde
-            _rcv = _cde.verify_receipt(s["month"])
-        except Exception as _cde_e:                                     # noqa: BLE001
-            _rcv = {"state": "UNREADABLE", "why": str(_cde_e)}
-    res = validate_checkpoint_d(s.get("top5"), s.get("decision"),
-                                s.get("comparative_cases"), s.get("logged_tickers"),
-                                step9_records=_step9_records(s),
-                                factor_state=factor_state_from_receipt(_rcv),          # ISA-0621: tick 5 finally wired
-                                opportunity_set=_opportunity_set(s),
-                                new_capital_control=_ncc, decision_receipt=_rcv, engine_authority=_cea,
-                                fund_max_gbp=_fund_max(s), router_summary=_router_summary(s))
-    _rr_ = _rcv.get("receipt") or {}
-    res["capital_decision_receipt"] = {"authority": _cea, "verification": _rcv.get("state"),
-                                       "receipt_id": _rr_.get("receipt_id"), "state": _rr_.get("state"),
-                                       "selected": [x.get("ticker") for x in _rr_.get("selected_actions") or []],
-                                       "capital_authorised": _rr_.get("capital_authorised")}
-    res["new_capital_control"] = {k: _ncc.get(k) for k in ("state", "blocks_new_stock_capital",
-                                                           "record_id", "failed_contracts")}
-    print(json.dumps(res, indent=2))
-    if not res["passed"]:
-        print("\nBLOCKED — resolve the above before finalising the Step-10 decision.", file=sys.stderr)
-        sys.exit(2)
-    _fa = (s.get("decision") or {}).get("fund_actions")
-    if _fa and s.get("log_fund_actions", True):
-        _lp_fa = s.get("ledger_path") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "decision_ledger.json")
-        print("FUND_ACTIONS_LOGGED %s" % log_fund_actions(_lp_fa, _fa, month=s.get("month"), receipt_verification=_rcv))
-    print("\nCHECKPOINT-D PASSED — decision may proceed.")
+            import new_capital_control as _ncc_m
+            _ncc = _ncc_m.status()
+        except Exception as _ncc_e:                                         # noqa: BLE001
+            _ncc = {"state": "UNKNOWN", "blocks_new_stock_capital": True,
+                    "failed_contracts": ["control unreadable: %s" % _ncc_e]}
+        # ISA-0804: the ONE Capital Decision Receipt, verified against the CURRENT inputs (hash-bound).
+        try:
+            import isa_policy as _pol_e
+            _cea = _pol_e.V2_FLAGS.get("capital_engine_authority", "SHADOW")
+        except Exception:                                                   # noqa: BLE001
+            _cea = "SHADOW"
+        _rcv = {"state": "ABSENT", "why": "spec names no month"}
+        if s.get("month"):
+            try:
+                import capital_decision_engine as _cde
+                _rcv = _cde.verify_receipt(s["month"])
+            except Exception as _cde_e:                                     # noqa: BLE001
+                _rcv = {"state": "UNREADABLE", "why": str(_cde_e)}
+        # ISA-0996: tick 16 - the ONE held-book issuer-review verdict (writes the month's coverage history row)
+        try:
+            import issuer_freshness as _if96
+            _irv = (_if96.review_completeness(s["month"], write_history=True) if s.get("month") else
+                    {"state": "UNREADABLE", "ok": False, "why": "the spec names no month - tick 16 cannot establish the held population"})
+        except Exception as _ire:                                           # noqa: BLE001
+            _irv = {"state": "UNREADABLE", "ok": False, "why": "%s: %s" % (type(_ire).__name__, _ire)}
+        res = validate_checkpoint_d(s.get("top5"), s.get("decision"),
+                                    s.get("comparative_cases"), s.get("logged_tickers"),
+                                    step9_records=_step9_records(s),
+                                    factor_state=factor_state_from_receipt(_rcv),          # ISA-0621: tick 5 finally wired
+                                    opportunity_set=_opportunity_set(s),
+                                    new_capital_control=_ncc, decision_receipt=_rcv, engine_authority=_cea,
+                                    fund_max_gbp=_fund_max(s), router_summary=_router_summary(s), issuer_review=_irv)
+        _rr_ = _rcv.get("receipt") or {}
+        res["capital_decision_receipt"] = {"authority": _cea, "verification": _rcv.get("state"),
+                                           "receipt_id": _rr_.get("receipt_id"), "state": _rr_.get("state"),
+                                           "selected": [x.get("ticker") for x in _rr_.get("selected_actions") or []],
+                                           "capital_authorised": _rr_.get("capital_authorised")}
+        res["new_capital_control"] = {k: _ncc.get(k) for k in ("state", "blocks_new_stock_capital",
+                                                               "record_id", "failed_contracts")}
+        print(json.dumps(res, indent=2))
+        if not res["passed"]:
+            print("\nBLOCKED — resolve the above before finalising the Step-10 decision.", file=sys.stderr)
+            sys.exit(2)
+        _fa = (s.get("decision") or {}).get("fund_actions")
+        if _fa and s.get("log_fund_actions", True):
+            _lp_fa = s.get("ledger_path") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "decision_ledger.json")
+            print("FUND_ACTIONS_LOGGED %s" % log_fund_actions(_lp_fa, _fa, month=s.get("month"), receipt_verification=_rcv))
+        print("\nCHECKPOINT-D PASSED — decision may proceed.")
+    finally:
+        _flush_review_ledger()
 
 
 if __name__ == "__main__":

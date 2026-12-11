@@ -139,7 +139,7 @@
    "asserted_in": "stock_price_fetch.e2_quarter_beat / _e2_source_probe",
    "asserted_on": "2026-08-28",
    "test_id": "stock_price_fetch._e2_source_probe",
-   "last_tested": "2026-09-17",
+   "last_tested": "2026-12-06",
    "runs_since_tested": 0,
    "expires_after_runs": 3,
    "state": "ASSERTED_TRUE",
@@ -150,8 +150,10 @@
    "evidence": "⚑ THIS CORRECTS THE BUILD SPEC. §P1.11 states E2 is sourced from Yahoo `earningsHistory` at 'one extra endpoint per ticker'. Tested 28-Aug-2026: v10 quoteSummary returns HTTP 401 Unauthorized (it now requires a cookie/crumb pair). Nothing in the tree carries epsActual/epsEstimate either — watchlist_scored holds FORWARD fields (fwd_eps_growth, eps_trend_mom_pct, rev_est_fwd_pct), which are E1 revision material, not an E2 quarter BEAT. ⚑ CONSEQUENCE, STATED NOT ABSORBED: with E2 and E3 both unsourced, D21b's STRONG (= all four of E1/E2/E4/E5) is UNREACHABLE, so the ladder ceiling stays at CONFIRMED -> NORMAL 4.5%. The 1.29x figure is unaffected because it IS NORMAL vs STARTER; HIGH and EARNED_MAX remain out of reach for a NAMED, DATED, EXPIRING reason instead of an unexamined one. ⚑ EXPIRY IS 3 RUNS, NOT E3's 6, because this is an ACCESS problem and access changes; the non-existence of a free guidance feed does not.",
    "register_item": "ISA-0484",
    "last_test_result": {
-    "on": "2026-09-17",
-    "verdict": "CLAIM_HOLDS_TODAY"
+    "on": "2026-12-06",
+    "verdict": "CLAIM_HOLDS_TODAY",
+    "detail": "P10o re-test on the Candidate host: v10 quoteSummary HTTP Error 401: Unauthorized (stock_price_fetch._e2_source_probe ran, reachable False). Expiry had made the 5-Dec pre-run preflight negative_claims FAIL (EXPIRED_UNTESTED).",
+    "register_item": "see ISA intake 06-Dec-2026 (negative-claim auto re-test)"
    }
   },
   {

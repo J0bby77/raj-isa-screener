@@ -959,14 +959,20 @@ def _gating_values(root: str) -> Dict[str, Optional[str]]:
     try:
         import isa_rationale_ledger as _irl
         homes = {k: v[0] for k, v in _irl.CAPITAL_GATING.items()}
+        _jh, _jv = dict(getattr(_irl, "JSON_HOMES", {}) or {}), getattr(_irl, "json_value_repr", None)
     except Exception:                                                   # noqa: BLE001
-        homes = {}
+        homes, _jh, _jv = {}, {}, None
     out = {}
     cache = {}
     for name in _capital_gating_names(root):
         home = homes.get(name)
         if not home:
             out[name] = None
+            continue
+        if home.endswith(".json"):
+            # ⚑ ISA-0709 (P10aa R12): a JSON home is read at its DECLARED key path - before this, ast.parse of a JSON file
+            #   found no assignment, so a target_weights.json max_single_fund_pct change would have been invisible to this gate.
+            out[name] = _jv(os.path.join(root, home), _jh.get(name)) if _jv else None
             continue
         if home not in cache:
             try:
@@ -2182,11 +2188,27 @@ def _selftest(verbose: bool = True) -> int:
     _g = gate_parameter_contract({"parameters_changed": []}, _pa, baseline_root=_pb)
     ok("ISA-0829 MUST-FIRE (handoff case 4): an UNDECLARED capital-gating value change vs the baseline is RED",
        _g["state"] == RED and any("NOT declared" in e for e in _g.get("errors") or []), _g)
-    _g = gate_parameter_contract({"parameters_changed": ["APS_FRESH_CAPITAL_BAR"]}, _pa, baseline_root=_pb)
+    # ⚑ ISA-1036 (P10z R10 v2, 08-Dec-2026): the form-state case declares a FIXTURE-ONLY constant (absent from every real
+    #   declarations file). It declared APS_FRESH_CAPITAL_BAR, whose LIVE form became ANALYSED on 07-Dec (T3), and the
+    #   must-fire then failed on LIVE. A selftest premise must never depend on mutable real data.
+    _g = gate_parameter_contract({"parameters_changed": ["ZZ_FIXTURE_GATE_1036"]}, _pa, baseline_root=_pb)
     ok("ISA-0829 MUST-FIRE: a DECLARED change whose form is still REVIEW_PENDING (not ANALYSED) is RED",
        _g["state"] == RED and any("ANALYSED form contract" in e for e in _g.get("errors") or []), _g)
     ok("ISA-0829 NEGATIVE CONTROL: no capital-gating change vs the baseline is GREEN",
        gate_parameter_contract({"parameters_changed": []}, _pb, baseline_root=_pb)["state"] == GREEN)
+    _ja, _jb = tempfile.mkdtemp(), tempfile.mkdtemp()
+    for _r, _v, _o in ((_ja, 0.15, 150), (_jb, 0.125, 175)):
+        with open(os.path.join(_r, "isa_rationale_ledger.py"), "w") as fh:
+            fh.write("CAPITAL_GATING = {'max_single_fund_pct': ('target_weights.json', 'x')}\n")
+        with open(os.path.join(_r, "target_weights.json"), "w") as fh:
+            json.dump({"thresholds": {"max_single_fund_pct": _v, "cash_buffer_min": _o}}, fh)
+    _g = gate_parameter_contract({"parameters_changed": []}, _ja, baseline_root=_jb)
+    ok("ISA-0709 MUST-FIRE (P10aa R12): an UNDECLARED JSON-home value change (target_weights.json) vs the baseline is RED",
+       _g["state"] == RED and any("max_single_fund_pct" in e and "NOT declared" in e for e in _g.get("errors") or []), _g)
+    with open(os.path.join(_ja, "target_weights.json"), "w") as fh:
+        json.dump({"thresholds": {"max_single_fund_pct": 0.125, "cash_buffer_min": 150}}, fh)
+    ok("ISA-0709 NEGATIVE CONTROL: an unrelated key change in the JSON home is not a parameter change (GREEN)",
+       gate_parameter_contract({"parameters_changed": []}, _ja, baseline_root=_jb)["state"] == GREEN)
     ok("ISA-0830 MUST-FIRE (R5.12): no affected_tasks list is RED; an undeclared envelope is RED",
        gate_runtime_envelope({}, HERE)["state"] == RED and
        gate_runtime_envelope({"affected_tasks": ["no-such-task"]}, HERE)["state"] == RED)

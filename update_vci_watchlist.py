@@ -120,6 +120,15 @@ def run(argv=None, root: str = HERE) -> int:
                   % (run_date, prev.get("revision")))
             return 0
         doc = S.apply_update(prev, upd, run_date)
+        # ISA-0999: the run's deployability record (vci_deploy_<mmm>_<yyyy>.json beside the code) is
+        # attached by THIS writer - absent file -> ABSENT (typed), never last month's record carried.
+        _dsrc = S.deploy_source_name(run_date)
+        _dp = os.path.join(rt, _dsrc)
+        _dep = None
+        if os.path.exists(_dp):
+            with open(_dp, encoding="utf-8") as _fh:
+                _dep = json.load(_fh)
+        doc = S.attach_deployability(doc, _dep, run_date, _dsrc)
     except S.StoreError as exc:
         print("REFUSED %s" % exc)
         return 1
@@ -131,6 +140,9 @@ def run(argv=None, root: str = HERE) -> int:
           % (line["revision"], doc["as_of"], line["members"], line["added"], line["removed"],
              (" MAX5_TRIMMED %s" % line["max5_dropped"]) if line.get("max5_dropped") else ""))
     print("VIEW %s" % S.view_path(rt))
+    _db = doc.get("deployability") or {}
+    print("DEPLOYABILITY_%s %s records %d%s" % (_db.get("state"), _db.get("source"), len(_db.get("records") or {}),
+                                                (" - " + _db["why"]) if _db.get("why") else ""))
     _sm = refresh_symbol_map_after_vci(rt)
     print("SYMBOL_MAP_%s %s" % (_sm["state"], json.dumps({k: v for k, v in _sm.items() if k != "state"}, default=str)))
     return 0

@@ -245,6 +245,137 @@ def write(root: str, doc: dict, *, writer: str = "vci_run", prev: dict = None) -
     return line
 
 
+# ── ISA-0999 (06-Dec-2026): the VCI deployability record contract ─────────────────────────────────────
+# The watchlist rows above are the VCI run's DISPLAY record (asym at the run-date price, ACS, status). The
+# monthly pre-run's Step 6.5 re-price needs the run's MEASURED inputs - win-case FV per share, catalyst
+# type/domain/date, priors, structure - and until ISA-0999 nothing carried them across the VCI-run -> pre-run
+# boundary (Dec-2026: 6 of 6 names REFUSED, NOT REJECTED, the second recurrence of ISA-0617/0657). The
+# VCI run already writes every one of them to vci_deploy_<mmm>_<yyyy>.json; the store now keeps that record
+# (one writer: update_vci_watchlist -> attach_deployability -> write) and Step 6.5 reads it HERE (one home).
+DEPLOY_FIELDS = ("bottleneck_fv_per_share", "fv_asymmetry", "fv_asymmetry_p25", "fv_input_id", "applied_floor",
+                 "floor_source", "catalyst_type", "catalyst_domain", "catalyst_date", "days_to_catalyst", "acs",
+                 "p_thesis", "L", "asset_structure", "price_at_scoring", "adv_usd", "signal_count", "has_catalyst")
+DEPLOY_REQUIRED = ("bottleneck_fv_per_share", "catalyst_type", "catalyst_domain")   # what Step 6.5's controls consume
+# fields the pre-run takes FROM the record (the VCI run's measurement is the authority over sync defaults);
+# fv_asymmetry is NOT overlaid - Step 6.5 recomputes it from the FV per share at the Saturday price.
+DEPLOY_OVERLAY = ("bottleneck_fv_per_share", "fv_input_id", "catalyst_type", "catalyst_domain", "p_thesis", "L",
+                  "asset_structure", "adv_usd", "signal_count", "has_catalyst")
+_DEPLOY_SRC = {"applied_floor": "fv_floor", "price_at_scoring": "price"}
+DEPLOY_STALE_DAYS = 45                       # a VCI run is monthly (2nd Sunday); > 45 days = a missed run
+_MON = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def deploy_source_name(run_date: str) -> str:
+    """The VCI run's own deployability output for the run month: vci_deploy_<mmm>_<yyyy>.json."""
+    d = datetime.date.fromisoformat(str(run_date)[:10])
+    return "vci_deploy_%s_%d.json" % (_MON[d.month - 1], d.year)
+
+
+def deployability_record(row: dict, run_date: str, legacy_row: dict = None) -> dict:
+    """ONE ticker's record, every DEPLOY_FIELDS key present, typed MEASURED/UNMEASURED with lineage. PURE.
+    Never invents: an absent value is None + UNMEASURED. The legacy store name 'asym' is mapped ONCE, here."""
+    row = row or {}
+    rec, state, lineage = {}, {}, {}
+    for f in DEPLOY_FIELDS:
+        src = _DEPLOY_SRC.get(f, f)
+        v, lin = row.get(src), "vci_deploy.%s" % src
+        if f == "catalyst_date" and v is None and row.get("days_to_catalyst") is not None:
+            v = (datetime.date.fromisoformat(str(run_date)[:10])
+                 + datetime.timedelta(days=int(row["days_to_catalyst"]))).isoformat()
+            lin = "run_date + vci_deploy.days_to_catalyst"
+        if f == "has_catalyst" and v is None and isinstance(row.get("_inputs"), dict):
+            v, lin = row["_inputs"].get("has_catalyst"), "vci_deploy._inputs.has_catalyst"
+        if f == "fv_asymmetry" and v is None and legacy_row and legacy_row.get("asym") is not None:
+            v, lin = legacy_row.get("asym"), "store.asym (legacy name, mapped once - ISA-0999)"
+        if f == "fv_asymmetry_p25" and v is None and legacy_row and legacy_row.get("asym_p25") is not None:
+            v, lin = legacy_row.get("asym_p25"), "store.asym_p25 (legacy name, mapped once - ISA-0999)"
+        rec[f] = v
+        state[f] = "MEASURED" if v is not None else "UNMEASURED"
+        lineage[f] = lin if v is not None else None
+    rec["field_state"], rec["lineage"], rec["as_of"] = state, lineage, str(run_date)[:10]
+    return rec
+
+
+def attach_deployability(doc: dict, deploy, run_date: str, source: str, provenance: str = "vci_run") -> dict:
+    """PURE: the store with its `deployability` block replaced from the VCI run's output. `deploy` None (the
+    run wrote no file) -> state ABSENT with the reason, records {} - never the previous month's records
+    silently carried (a stale FV re-priced at a new price would read as a measurement)."""
+    new = json.loads(json.dumps(doc or empty_doc()))
+    legacy = {r.get("ticker"): r for r in new.get("watchlist") or []}
+    if not isinstance(deploy, dict) or not deploy:
+        new["deployability"] = {"state": "ABSENT", "as_of": str(run_date)[:10], "source": source,
+                                "provenance": provenance, "records": {},
+                                "why": "the VCI run wrote no %s - every VCI name is UNMEASURED at Step 6.5" % source}
+        return new
+    recs = {}
+    for t, row in deploy.items():
+        tt = str((row or {}).get("ticker") or t).replace("*", "").strip().upper()
+        if TICKER_RE.match(tt):
+            recs[tt] = deployability_record(row, run_date, legacy.get(tt))
+    new["deployability"] = {"state": "PRESENT", "as_of": str(run_date)[:10], "source": source,
+                            "provenance": provenance, "source_sha": _sha_doc(deploy), "records": recs,
+                            "why": None}
+    return new
+
+
+def deployability(root: str = HERE, as_of=None) -> dict:
+    """The deployability block, typed: PRESENT / STALE (older than DEPLOY_STALE_DAYS at `as_of`) / ABSENT.
+    RAISES StoreError when the store itself is unreadable (load())."""
+    _fi_mark("vci_watchlist_store", "deployability")
+    blk = (load(root).get("deployability") or None)
+    if not isinstance(blk, dict):
+        return {"state": "ABSENT", "as_of": None, "source": None, "records": {},
+                "why": "the store has no deployability block - update_vci_watchlist attaches it from the VCI run's "
+                       "vci_deploy_<mmm>_<yyyy>.json (ISA-0999); every VCI name is UNMEASURED at Step 6.5"}
+    blk = json.loads(json.dumps(blk))
+    if blk.get("state") == "PRESENT" and as_of and blk.get("as_of"):
+        age = (datetime.date.fromisoformat(str(as_of)[:10]) - datetime.date.fromisoformat(str(blk["as_of"])[:10])).days
+        blk["age_days"] = age
+        if age > DEPLOY_STALE_DAYS:
+            blk["state"] = "STALE"
+            blk["why"] = "the deployability record is %d days old (> %d): a missed VCI run - its FV is not re-priced " \
+                         "as if current" % (age, DEPLOY_STALE_DAYS)
+    return blk
+
+
+def overlay_deployability(entries: list, blk: dict, as_of) -> dict:
+    """Step 6.5's ONE reader: write the record's MEASURED inputs onto the vci_watchlist rows IN PLACE (the VCI
+    run's measurement wins over a sync default; the replaced value is kept in deployability_lineage), and
+    re-derive days_to_catalyst from catalyst_date at `as_of`. A STALE/ABSENT block overlays nothing.
+    -> a report: {state, n_rows, n_overlaid, missing_required: {ticker: [field]}, not_in_record: [ticker]}."""
+    _fi_mark("vci_watchlist_store", "overlay_deployability")
+    blk = blk or {}
+    recs = blk.get("records") or {} if blk.get("state") == "PRESENT" else {}
+    rep = {"state": blk.get("state") or "ABSENT", "as_of": blk.get("as_of"), "why": blk.get("why"),
+           "n_rows": len(entries or []), "n_overlaid": 0, "missing_required": {}, "not_in_record": []}
+    for e in entries or []:
+        t = str(e.get("ticker") or "").replace("*", "").strip().upper()
+        rec = recs.get(t)
+        if rec is None:
+            rep["not_in_record"].append(t)
+            rep["missing_required"][t] = list(DEPLOY_REQUIRED)
+            continue
+        fs, lin = rec.get("field_state") or {}, {}
+        for f in DEPLOY_OVERLAY:
+            if fs.get(f) == "MEASURED":
+                if e.get(f) != rec.get(f):
+                    lin[f] = {"from": (rec.get("lineage") or {}).get(f), "replaced": e.get(f)}
+                e[f] = rec.get(f)
+        if fs.get("catalyst_date") == "MEASURED" and as_of:
+            d = (datetime.date.fromisoformat(str(rec["catalyst_date"])[:10])
+                 - datetime.date.fromisoformat(str(as_of)[:10])).days
+            e["days_to_catalyst"] = d if d >= 0 else None
+            e["catalyst_date"] = rec["catalyst_date"]
+            lin["days_to_catalyst"] = {"from": "catalyst_date %s - %s" % (rec["catalyst_date"], str(as_of)[:10]),
+                                       "state": "PASSED" if d < 0 else "MEASURED"}
+        e["deployability_lineage"] = {"record_as_of": rec.get("as_of"), "source": blk.get("source"), "fields": lin}
+        miss = [f for f in DEPLOY_REQUIRED if fs.get(f) != "MEASURED"]
+        if miss:
+            rep["missing_required"][t] = miss
+        rep["n_overlaid"] += 1
+    return rep
+
+
 # ── the generated view ────────────────────────────────────────────────────────────────────────────────
 def _cell(v) -> str:
     if v is None:
@@ -572,6 +703,72 @@ def _selftest(verbose: bool = True) -> int:
             ok("MUST-FIRE: an unreadable store RAISES", False)
         except StoreError:
             ok("MUST-FIRE: an unreadable store RAISES", True)
+        # ── ISA-0999: the data contract across the VCI-run -> pre-run boundary ──
+        _dep = {"CRSP": {"ticker": "CRSP", "acs": 69.0, "price": 50.07, "asset_structure": "platform", "fv_floor": 2.0,
+                         "floor_source": "derived", "p_thesis": 0.5, "L": 0.35, "catalyst_type": "phase1_biotech",
+                         "catalyst_domain": "biotech_readout", "bottleneck_fv_per_share": 132.51, "fv_asymmetry": 2.6465,
+                         "fv_asymmetry_p25": 2.6465, "fv_input_id": None, "days_to_catalyst": 53, "signal_count": 3,
+                         "adv_usd": 85770928.22, "_inputs": {"has_catalyst": True}},
+                "AEVA": {"ticker": "AEVA", "acs": 62.0, "price": 11.0, "asset_structure": "platform",
+                         "catalyst_type": "revenue_ramp", "catalyst_domain": "auto_lidar",
+                         "bottleneck_fv_per_share": None, "fv_asymmetry": None, "_inputs": {"has_catalyst": True}}}
+        _d0 = {"watchlist": [{"ticker": "CRSP", "acs": 69, "asym": 2.65}, {"ticker": "AEVA", "acs": 62, "asym": None}]}
+        _a = attach_deployability(_d0, _dep, "2026-11-08", "vci_deploy_nov_2026.json")
+        _r = _a["deployability"]["records"]
+        ok("ISA-0999 CONTRACT: every record carries every DEPLOY_FIELDS key, typed per field",
+           all(set(DEPLOY_FIELDS) <= set(r) and set(r["field_state"]) == set(DEPLOY_FIELDS) for r in _r.values()))
+        ok("ISA-0999: catalyst_date = run date + days_to_catalyst; legacy 'asym' never overrides a measured ratio",
+           _r["CRSP"]["catalyst_date"] == "2026-12-31" and _r["CRSP"]["fv_asymmetry"] == 2.6465
+           and _r["CRSP"]["lineage"]["fv_asymmetry"] == "vci_deploy.fv_asymmetry", _r["CRSP"])
+        ok("ISA-0999 NEGATIVE CONTROL: a field the run did not measure stays None + UNMEASURED (never invented)",
+           _r["AEVA"]["bottleneck_fv_per_share"] is None
+           and _r["AEVA"]["field_state"]["bottleneck_fv_per_share"] == "UNMEASURED"
+           and _r["AEVA"]["field_state"]["fv_asymmetry"] == "UNMEASURED")
+        ok("ISA-0999: no run output -> ABSENT with a reason, records {} (the old month is not carried)",
+           attach_deployability(_a, None, "2026-12-13", "vci_deploy_dec_2026.json")["deployability"]["state"] == "ABSENT"
+           and attach_deployability(_a, None, "2026-12-13", "x")["deployability"]["records"] == {})
+        _a["revision"] = 9
+        write(root, _a, writer="selftest")
+        _blk = deployability(root, as_of="2026-12-05")
+        ok("ISA-0999: the reader returns the block PRESENT at the pre-run date; STALE after 45 days",
+           _blk["state"] == "PRESENT" and deployability(root, as_of="2027-01-02")["state"] == "STALE", _blk.get("state"))
+        _wt = [{"ticker": "CRSP", "acs_score": 69, "acs_breakdown": "A:15 B:54", "exchange": "NASDAQ",
+                "scoring_venue": {"exchange": "NGM", "currency": "USD", "status": "CAPTURED_AT_SCORING",
+                                  "source": "fixture", "captured_on": "2026-11-08"},
+                "bottleneck_fv_per_share": None, "catalyst_type": None, "catalyst_domain": None,
+                "has_catalyst": False, "asset_structure": "single_asset", "p_thesis": 0.35, "L": 0.6},
+               {"ticker": "AEVA", "acs_score": 62, "acs_breakdown": "A:12 B:50", "exchange": "NASDAQ",
+                "scoring_venue": {"exchange": "NMS", "currency": "USD", "status": "CAPTURED_AT_SCORING",
+                                  "source": "fixture", "captured_on": "2026-11-08"},
+                "bottleneck_fv_per_share": None, "catalyst_type": None, "catalyst_domain": None}]
+        _rep = overlay_deployability(_wt, _blk, "2026-12-05")
+        ok("ISA-0999: overlay writes the run's measurement over sync defaults, re-derives days_to_catalyst, keeps lineage",
+           _wt[0]["bottleneck_fv_per_share"] == 132.51 and _wt[0]["catalyst_type"] == "phase1_biotech"
+           and _wt[0]["asset_structure"] == "platform" and _wt[0]["days_to_catalyst"] == 26
+           and _wt[0]["deployability_lineage"]["fields"]["asset_structure"]["replaced"] == "single_asset"
+           and _rep["missing_required"] == {"AEVA": ["bottleneck_fv_per_share"]}, (_rep, _wt[0]))
+        try:
+            import vci_deploy_eval as _vde
+            for _e in _wt:
+                _e["acs"] = _e.get("acs_score")
+            _px = {"CRSP": 46.23, "AEVA": 10.0}
+            _rk = _vde.refresh_at_live_price(_wt, price_lookup=lambda t: _px.get(t), portfolio_value=200000.0,
+                                             usd_per_gbp=1.27)
+            _rows = {x["ticker"]: x for x in _vde.refusal_report(_rk)["rows"]}
+            _crsp = next(x for x in _rk if x["ticker"] == "CRSP")
+            ok("ISA-0999 MUST-FIRE (boundary): producer -> store -> Step 6.5 -> the FV name re-prices at the live "
+               "price and NO fv_asymmetry / catalyst field is missing",
+               abs((_crsp.get("fv_asymmetry") or 0) - round(132.51 / 46.23, 4)) < 1e-9
+               and not any(k in u for u in _rows["CRSP"]["unmeasured"]
+                           for k in ("fv_asymmetry", "catalyst_type", "catalyst_domain")), _rows["CRSP"])
+            ok("ISA-0999 NEGATIVE CONTROL (boundary): the name with no measured FV stays REFUSED (fv_asymmetry "
+               "UNMEASURED) - catalyst fields measured",
+               any("fv_asymmetry" in u for u in _rows["AEVA"]["unmeasured"])
+               and not any("catalyst" in u for u in _rows["AEVA"]["unmeasured"]), _rows["AEVA"])
+        except Exception as _x:                                         # noqa: BLE001
+            ok("ISA-0999 boundary test ran", False, "%s: %s" % (type(_x).__name__, _x))
+        ok("ISA-0999: deploy_source_name is the VCI run's month file", deploy_source_name("2026-11-08") ==
+           "vci_deploy_nov_2026.json")
     finally:
         shutil.rmtree(root, ignore_errors=True)
     if verbose:

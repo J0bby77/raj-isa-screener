@@ -118,8 +118,22 @@ def committed_risk_detail(open_positions) -> dict:
 def admit(proposed: dict, open_positions=None, budget: Optional[float] = None,
           corr_rider: Optional[float] = None, max_concurrent: Optional[int] = None) -> dict:
     """Decide whether a proposed binary starter fits the sleeve risk budget.
-    Returns {ok, committed, proposed_risk, headroom, correlated, reason}."""
+    Returns {ok, committed, proposed_risk, headroom, correlated, reason}.
+
+    ⚑ ISA-0772 (03-Dec-2026): `proposed.size_pct` is the position's TOTAL target. A proposal for a ticker that is
+    already open is a RESIZE: it REPLACES that open row - one economic position, one commitment, one slot - so a
+    top-up can never be denied as a second independent bet (Sep run: admit(QBTS, open=[ABCL, QBTS]) -> DENY count
+    cap 2). A sold name absent from `open_positions` re-enters as a new position."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('vci_risk_budget', 'admit')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks admission
+        pass
     open_positions = open_positions or []
+    _pt = str((proposed or {}).get("ticker") or "").upper()
+    _resize = bool(_pt) and any(str(e.get("ticker") or "").upper() == _pt for e in open_positions)
+    if _resize:
+        open_positions = [e for e in open_positions if str(e.get("ticker") or "").upper() != _pt]
     budget = float(budget if budget is not None else _c("VCI_SLEEVE_BINARY_RISK_BUDGET", 1.5) or 0.0)
     rider = float(corr_rider if corr_rider is not None else _c("VCI_BINARY_CORR_RIDER", 1.5))
     max_concurrent = int(max_concurrent if max_concurrent is not None else _c("VCI_BINARY_MAX_CONCURRENT", 3))
@@ -187,6 +201,7 @@ def admit(proposed: dict, open_positions=None, budget: Optional[float] = None,
             #   facts and must not share a field (R4.1/R2.10).
             "committed_measured": committed_measured,
             "committed_n_substituted": committed_substituted,
+            "resize_of_open": _resize,
             "reason": reason}
 
 
@@ -289,4 +304,18 @@ if __name__ == "__main__":
     # A real ZERO is not a missing value.
     r6 = admit(dict(ticker="I", size_pct=0.5, L=0.35, p_thesis=0.0), [], budget=1.0)
     assert r6["ok"] and r6["unknown_controls"] == [], r6
+    # ── ISA-0772 (03-Dec-2026): a top-up is one bet; a different security is another ──
+    _ab = dict(ticker="ABCL", size_pct=0.5, L=0.6, p_thesis=0.6, catalyst_domain="bio")
+    _qo = dict(ticker="QBTS", size_pct=0.5, L=0.6, p_thesis=0.6, catalyst_domain="quantum")
+    _qx = dict(ticker="QBTS", size_pct=0.75, L=0.6, p_thesis=0.6, catalyst_domain="quantum")
+    r7 = admit(_qx, [_ab, _qo], budget=1.5, max_concurrent=2)
+    assert r7["ok"] and r7["resize_of_open"], ("ISA-0772 MUST-FIRE: a top-up of open QBTS is a resize, not a 3rd bet", r7)
+    r7o = admit(_qx, [_ab], budget=1.5, max_concurrent=2)
+    assert (r7["committed"], r7["proposed_risk"], r7["ok"]) == (r7o["committed"], r7o["proposed_risk"], r7o["ok"]), \
+        ("ISA-0772 MUST-FIRE: resize-to-X == open-at-X", r7, r7o)
+    r8 = admit(dict(ticker="NEWCO", size_pct=0.5, L=0.6, p_thesis=0.6, catalyst_domain="space"), [_ab, _qo], budget=1.5, max_concurrent=2)
+    assert not r8["ok"] and "count cap" in r8["reason"], ("ISA-0772 NEGATIVE CONTROL: a different security takes a slot", r8)
+    assert admit(_qx, [_ab, _qo], budget=1.5, max_concurrent=2) == r7, "ISA-0772: idempotent re-evaluation"
+    r9 = admit(_qx, [_ab], budget=1.5, max_concurrent=1)
+    assert not r9["ok"] and not r9["resize_of_open"], ("ISA-0772 NEGATIVE CONTROL: a sold name re-entering is a NEW position", r9)
     print("vci_risk_budget self-test PASSED (incl. V-1 UNKNOWN-blocks)")

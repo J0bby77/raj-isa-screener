@@ -618,14 +618,39 @@ def return_history(cur, as_of=None, universe=None, hist=None, xray=None, fp=None
                         cell.update(state="SOURCE_CONFLICT",
                                     why="golden series %.2f%% vs X-Ray %.2f%% at %s (tolerance %.1fpp) - both "
                                         "published, neither chosen" % (float(gv), xv, xd, tol))
+            # ⚑ ISA-0901 (Raj 09-Dec-2026): a DECLARED per-fund comparison basis (fund_universe xray_comparison_basis) turns a
+            #   date/value mismatch that is the declared basis difference into BASIS_DIFFERENCE_DECLARED - golden value kept,
+            #   X-Ray value published beside it, never blended - but ONLY within the declared max residual at the X-Ray's
+            #   best-fit strike. Above it the declaration does not cover it and the conflict stands.
+            _bd = (u or {}).get("xray_comparison_basis") or {}
+            if _bd.get("state") == "BASIS_DIFFERENCE_DECLARED" and cell.get("xray") and \
+                    (cell.get("xray_check") == "DATE_UNCORROBORATED" or cell["state"] == "SOURCE_CONFLICT"):
+                _bf = (x or {}).get("date_corroboration") or {}
+                _res = _bf.get("best_fit_max_diff_pp")
+                try:
+                    _cov = _res is not None and float(_res) <= float(_bd.get("max_residual_pp"))
+                except (TypeError, ValueError):
+                    _cov = False
+                if _cov:
+                    if cell["state"] == "SOURCE_CONFLICT":
+                        cell["state"] = "OK"
+                        cell["why"] = None
+                    cell["xray_check"] = "BASIS_DIFFERENCE_DECLARED"
+                    cell["xray"]["basis_declaration"] = {"golden": _bd.get("golden"), "xray": _bd.get("xray"),
+                                                         "best_fit_date": _bf.get("best_fit_date"), "residual_pp": _res,
+                                                         "max_residual_pp": _bd.get("max_residual_pp"),
+                                                         "declared_by": _bd.get("declared_by"),
+                                                         "declared_on": _bd.get("declared_on"), "item": _bd.get("item")}
             cells[lab] = cell
         rows.append({"code": code, "name": name, "kind": h["kind"], "cells": cells})
     n = sum(1 for r in rows for c in r["cells"].values() if c["state"] == "OK")
     na = sum(1 for r in rows for c in r["cells"].values() if c["state"] == "NOT_AVAILABLE")
     sc = sum(1 for r in rows for c in r["cells"].values() if c["state"] == "SOURCE_CONFLICT")
     du = sum(1 for r in rows for c in r["cells"].values() if c.get("xray_check") == "DATE_UNCORROBORATED")
+    bdd = sum(1 for r in rows for c in r["cells"].values() if c.get("xray_check") == "BASIS_DIFFERENCE_DECLARED")
     return {"state": "OK" if rows else "NO_HOLDINGS", "as_of": as_of.isoformat(), "rows": rows,
-            "counts": {"sourced": n, "not_available": na, "source_conflict": sc, "xray_date_uncorroborated": du},
+            "counts": {"sourced": n, "not_available": na, "source_conflict": sc, "xray_date_uncorroborated": du,
+                       "basis_difference_declared": bdd},
             "note": "Security returns, not the return you earned since buying. 3Y and 5Y are per year; the rest are "
                     "cumulative. Calendar YTD runs from 31 December."}
 
@@ -802,6 +827,22 @@ def _selftest():
         "ISA-0202 NEGATIVE CONTROL: a CORROBORATED date still publishes a real disagreement"
     bbb = next(r for r in rh["rows"] if r["code"] == "BBB")["cells"]
     assert bbb["1M"]["state"] == "NOT_AVAILABLE" and bbb["1M"]["value"] is None, "NEGATIVE CONTROL: no series -> no number"
+    # ── ISA-0901 (P10ag R17): a DECLARED comparison basis renders BASIS_DIFFERENCE_DECLARED, only within its residual ──
+    _decl = {"F1": {"name": "Fund One", "xray_comparison_basis": {"state": "BASIS_DIFFERENCE_DECLARED", "golden": "SHARE_PRICE",
+                                                                  "xray": "NAV", "max_residual_pp": 1.0, "declared_by": "Raj",
+                                                                  "declared_on": "2026-12-09", "item": "ISA-0901"}}}
+    _x901 = lambda res: {"fund_holdings": [{"name": "FUND ONE", "as_of": "2026-07-31", "return_1yr": 99.0,
+                                            "date_state": "DATE_UNCORROBORATED",
+                                            "date_corroboration": {"best_fit_date": "2026-08-31", "best_fit_max_diff_pp": res}}]}
+    _b1 = next(r for r in return_history(cur, as_of=dt.date(2026, 10, 22), universe=_decl, hist={}, xray=_x901(0.58),
+                                         fp=FP)["rows"] if r["code"] == "F1")["cells"]["1Y"]
+    assert _b1["state"] == "OK" and _b1.get("xray_check") == "BASIS_DIFFERENCE_DECLARED" and _b1["xray"]["value"] == 99.0 \
+        and _b1["xray"]["basis_declaration"]["residual_pp"] == 0.58, ("MUST-FIRE ISA-0901: declared basis, both values", _b1)
+    _b2 = next(r for r in return_history(cur, as_of=dt.date(2026, 10, 22), universe=_decl, hist={}, xray=_x901(2.4),
+                                         fp=FP)["rows"] if r["code"] == "F1")["cells"]["1Y"]
+    assert _b2.get("xray_check") == "DATE_UNCORROBORATED", \
+        ("NEGATIVE CONTROL ISA-0901: a residual above the declared maximum is NOT covered by the declaration", _b2)
+    assert u1.get("xray_check") == "DATE_UNCORROBORATED", "NEGATIVE CONTROL ISA-0901: an undeclared fund keeps its state"
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         for n in ("AJ Bell ISA Portfolio 31-Aug-26.xlsx", "AJ Bell ISA Portfolio 22-Oct-26.xlsx",

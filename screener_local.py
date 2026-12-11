@@ -164,6 +164,25 @@ def screen_batch_nasdaq(core, cdf, info_map, stmt_map):
     return pd.DataFrame(passers), pd.DataFrame(excl), gate_data
 
 
+def split_retry(batch, info_map, is_retry):
+    """ISA-0991 (P10ac R14): (screen_now, defer). A name whose phase-1 info fetch failed (info_map has no entry - the
+    exact condition the gates read as TECHNICAL_SOURCE_FAILURE) is deferred ONCE to a retry batch appended after the plan,
+    because screener_local fetches one plan batch per call, so core._run_batch always sees a single chunk and its
+    '<70% success -> pause and retry' branch can never fire here (a batch-wide Yahoo 401 was final). A retry batch screens
+    every name: a second failure is a TECHNICAL_SOURCE_FAILURE as before. Gate variables are emitted once per name."""
+    if is_retry:
+        return list(batch), []
+    return [t for t in batch if info_map.get(t) is not None], [t for t in batch if info_map.get(t) is None]
+
+
+def technical_failure_counts(excluded, techfail, retry_q):
+    """ISA-0991: the counters ALL_DONE / run_qa report - phase-3 failures AND phase-1 source failures, plus the retry."""
+    tsf = {str(r.get("ticker")) for r in excluded if str(r.get("gate_code") or "") == "TECHNICAL_SOURCE_FAILURE"}
+    deferred = list(dict.fromkeys(retry_q or []))
+    return {"phase3_techfail": len(techfail), "technical_source_failures": len(tsf),
+            "retry_deferred": len(deferred), "retry_recovered": sum(1 for t in deferred if t not in tsf)}
+
+
 def main():
     # ISA-0755/0483: the route is stamped on the run ledger and read by the completion receipt.
     os.environ.setdefault("ISA_SCREEN_ROUTE", "local_primary")
@@ -181,6 +200,7 @@ def main():
     ap.add_argument("--skip-preflight", action="store_true")
     ap.add_argument("--constituents", default=None)
     ap.add_argument("--dump-constituents", default=None)
+    ap.add_argument("--dump-budget-s", type=float, default=140.0)   # ISA-0879: one call's resolution budget
     a = ap.parse_args()
 
     if a.shm and os.path.isdir(a.shm):
@@ -242,10 +262,20 @@ def main():
         else:
             if not a.group:
                 ap.error("--group, --tickers or --constituents required")
+            _kw879 = {}
+            if a.dump_constituents and a.group == "STOXX600":            # ISA-0879: resumable ISIN resolution
+                _t0 = time.monotonic()
+                _kw879 = {"stoxx_cache_path": os.path.join(a.outputs, f"{run_date}_STOXX600_isin_cache.json"),
+                          "stoxx_deadline": (lambda: time.monotonic() - _t0 > a.dump_budget_s)}
             try:
-                cdf, warnings = core.fetch_constituents(a.group)
+                cdf, warnings = core.fetch_constituents(a.group, **_kw879)
             except Exception as e:
                 print(f"FALLBACK_TO_COMPOSIO: constituent fetch raised for {group} ({e})"); sys.exit(3)
+            _part = [w for w in (warnings or []) if str(w).startswith("CONSTITUENTS_PARTIAL")]
+            if _part:
+                print(f"CONSTITUENTS_PARTIAL group={group} resolved={len(cdf)} pending={str(_part[0]).rsplit(':', 1)[-1]} "
+                      f"- call again with the same arguments (resumes from {_kw879.get('stoxx_cache_path')})")
+                return
             const = clean_rows(cdf.to_dict("records"))
             if (not const) or (warnings and "CONSTITUENT_SOURCE_FAILURE" in str(warnings)):
                 print(f"FALLBACK_TO_COMPOSIO: constituent fetch failed/empty for {group} ({warnings})"); sys.exit(3)
@@ -271,9 +301,21 @@ def main():
         nxt = next((i for i in range(n) if str(i) not in state["done"]), None)
         if nxt is not None:
             batch = plan[nxt]; bset = set(batch)
-            cdf = pd.DataFrame([r for r in state["const"] if r["ticker"] in bset])
             info_map, info_err = (_fg.with_backoff(core.fetch_phase1_info, batch, pg) if _fg else core.fetch_phase1_info(batch, pg))  # H-5
-            stmt_map, stmt_err = (_fg.with_backoff(core.fetch_phase2_statements, batch, pg) if _fg else core.fetch_phase2_statements(batch, pg))  # H-5
+            # ISA-0991: info failures wait for ONE retry batch (never retried twice, gate variables emitted once)
+            _is_retry = nxt in set(state.get("retry_idx") or [])
+            batch_now, _defer = split_retry(batch, info_map, _is_retry)
+            if _defer:
+                state.setdefault("retry_q", []).extend(_defer)
+                print(f"RETRY_DEFERRED batch {nxt+1}: {len(_defer)} info fetch failure(s) -> retry batch ({', '.join(_defer[:20])})")
+            bset = set(batch_now)
+            cdf = pd.DataFrame([r for r in state["const"] if r["ticker"] in bset])
+            if not batch_now:
+                state["done"][str(nxt)] = {"batch": len(batch), "info_err": len(info_err), "deferred": len(_defer)}
+                save_state(state, partial)
+                print(f"BATCH {nxt+1}/{n} every name deferred to the retry batch (ISA-0991)")
+                print(f"NOT_DONE - batches or the retry batch left. Call again."); return
+            stmt_map, stmt_err = (_fg.with_backoff(core.fetch_phase2_statements, batch_now, pg) if _fg else core.fetch_phase2_statements(batch_now, pg))  # H-5
             if pg == "NASDAQ":
                 passers_df, exclusions_df, _gd = screen_batch_nasdaq(core, cdf, info_map, stmt_map)
             else:
@@ -324,7 +366,10 @@ def main():
             state["passers"].extend(clean_rows(passers_df.to_dict("records")) if not passers_df.empty else [])
             state["excluded"].extend(clean_rows(exclusions_df.to_dict("records")) if not exclusions_df.empty else [])
             state["techfail"].extend(techfail)
-            state["done"][str(nxt)] = {"batch": len(batch), "info_err": len(info_err)}
+            # ISA-0991: a retry batch adds no denominator and no error to the fail rate (its names were counted on the first pass)
+            state["done"][str(nxt)] = ({"batch": 0, "info_err": 0, "retry": True, "retry_size": len(batch),
+                                        "retry_info_err": len(info_err)} if _is_retry
+                                       else {"batch": len(batch), "info_err": len(info_err), "deferred": len(_defer)})
             save_state(state, partial)
             done = len(state["done"]); remaining = n - done
             tb = sum(d["batch"] for d in state["done"].values())
@@ -335,6 +380,17 @@ def main():
                 print(f"FALLBACK_TO_COMPOSIO: cumulative fetch failure {fr:.0%} > {a.max_fail_rate:.0%}"); sys.exit(3)
             if remaining > 0:
                 print(f"NOT_DONE - {remaining} score batch(es) left. Call again."); return
+        # ── ISA-0991 RETRY BATCH: names whose info fetch failed get ONE more attempt after the plan ──────────
+        if state.get("retry_q") and not state.get("retry_planned"):
+            _q = list(dict.fromkeys(state["retry_q"]))
+            _base = len(plan)
+            for _i in range(0, len(_q), max(int(a.batch_size), 1)):
+                plan.append(_q[_i:_i + max(int(a.batch_size), 1)])
+            state["plan"] = plan
+            state["retry_idx"] = list(range(_base, len(plan))); state["retry_planned"] = True
+            save_state(state, partial)
+            print(f"RETRY_PLANNED deferred={len(_q)} retry_batches={len(plan) - _base} (ISA-0991)")
+            print(f"NOT_DONE - {len(plan) - _base} retry batch(es) left. Call again."); return
         # ── OVERLAY POPULATION (SECTION 7b) ───────────────────────────────────────────────────
         # Default `all_gate_passers`: already applied inline in the batch loop above — no plan, no
         # second fetch, and nothing that can be evaluated in the wrong order.
@@ -516,6 +572,7 @@ def main():
         "group": group, "run_date": run_date, "run_date_iso": a.date, "path": "local_primary",
         "constituents": total, "accounted": accounted, "scored": len(scored),
         "excluded": len(state["excluded"]), "technical_failures": len(state["techfail"]),
+        "technical_failure_counts": technical_failure_counts(state["excluded"], state["techfail"], state.get("retry_q")),  # ISA-0991
         "warnings": state.get("warnings"),
         "batches": len(state.get("plan", [])), "overlay_batches": len(state.get("overlay_plan", [])),
         "gate4_sector_summary": g4,
@@ -531,8 +588,11 @@ def main():
         print(f"WARN run_qa save failed (non-fatal): {_qe}")
 
     json.dump({"status": "done"}, open(partial, "w", encoding="utf-8"))
+    _tfc = technical_failure_counts(state["excluded"], state["techfail"], state.get("retry_q"))   # ISA-0991
     print(f"ALL_DONE group={group} constituents={total} scored={len(scored)} "
           f"excluded={len(state['excluded'])} techfail={len(state['techfail'])} "
+          f"source_fail={_tfc['technical_source_failures']} retried={_tfc['retry_deferred']} "
+          f"recovered={_tfc['retry_recovered']} "
           f"accounted={accounted} gate4_conc={bool(g4.get('_concentration_warning'))}")
 
 
@@ -566,6 +626,20 @@ def _selftest(verbose: bool = True) -> int:
        bool(_stamp_contract_errors(src.replace("core.stamp_business_profile(row, info)", "pass"))))
     ck("negative control: removing the route declaration must fail the contract",
        bool(_stamp_contract_errors(src.replace('"ISA_SCREEN_ROUTE", "local_primary"', '"X", "y"'))))
+    # ISA-0991 (P10ac R14): deferral + counters
+    _im = {"A": {"x": 1}, "C": {"x": 1}}
+    ck("ISA-0991 MUST-FIRE: an info-failed name is deferred to the retry batch, the rest screen now",
+       split_retry(["A", "B", "C"], _im, False) == (["A", "C"], ["B"]))
+    ck("ISA-0991 MUST-FIRE: a retry batch screens every name (never deferred twice)",
+       split_retry(["B"], {}, True) == (["B"], []))
+    ck("ISA-0991 NEGATIVE CONTROL: a clean batch defers nothing", split_retry(["A", "C"], _im, False) == (["A", "C"], []))
+    _c = technical_failure_counts([{"ticker": "B", "gate_code": "TECHNICAL_SOURCE_FAILURE"}, {"ticker": "D", "gate_code": "Gate 1"}],
+                                  [{"ticker": "E"}], ["B", "F", "B"])
+    ck("ISA-0991 MUST-FIRE: phase-1 source failures are counted (not only phase-3)", _c["technical_source_failures"] == 1)
+    ck("ISA-0991: deferred names de-duplicated; recovered = deferred minus still-failed",
+       _c["retry_deferred"] == 2 and _c["retry_recovered"] == 1 and _c["phase3_techfail"] == 1)
+    ck("ISA-0991 wiring: the score stage defers through split_retry and plans the retry batch",
+       "split_retry(batch, info_map, _is_retry)" in src and "RETRY_PLANNED" in src and "retry_planned" in src)
     if verbose:
         print("screener_local selftest: %d failure(s)" % len(fails))
     return 1 if fails else 0

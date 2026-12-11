@@ -450,13 +450,24 @@ def research_pack(ticker, answers, *, sources=None) -> dict:
             "issues_capital_action": False}
 
 
+def _expected_window_for(ticker, decision_at):
+    """ISA-1003: the typed expected window (issuer_cadence) - display, never a gate input."""
+    try:
+        import issuer_cadence as _cad
+        return _cad.window_for(ticker, decision_at)
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "UNKNOWN", "window": None, "source_event_ids": [], "why": "issuer_cadence unavailable (%s)" % exc}
+
+
 def issuer_review(ticker, *, route, instrument_id=None, exchange=None, currency=None,
                   prior_underwriting_id=None, underwriting_cutoff=None,
                   decision_at=None, intended_execution_at=None, retrieved_at=None,
                   events=None, next_event_date=None, next_catalyst=None,
                   pack=None, raw_inputs=None, superseded_inputs=None,
-                  conflicts=None, consumers=None, review_id=None) -> dict:
-    """§7.1 — one issuer review. The disposition every held direct stock must carry."""
+                  conflicts=None, consumers=None, review_id=None, disclosures=None) -> dict:
+    """§7.1 — one issuer review. The disposition every held direct stock must carry.
+    ISA-0930: `disclosures` - typed issuer-published figures (guidance / reported actuals) with verbatim quote, page
+    and URL; schema-checked here, gated (gate_disclosures) by the store and re-gated by the engine at decision time."""
     inv = invalidation(events or [], underwriting_cutoff=underwriting_cutoff)
     ned = next_event_date or {}
     rid = review_id or "IR-%s-%s" % (_d(decision_at or datetime.date.today()).isoformat(),
@@ -491,11 +502,15 @@ def issuer_review(ticker, *, route, instrument_id=None, exchange=None, currency=
         "next_event_state": ned.get("state", UNRESOLVED_DATA_FAILURE),
         "next_event_date": ned.get("date"),
         "next_event_resolved_by": ned.get("resolved_by"),
+        # ISA-1003: a NOT_YET_ANNOUNCED date carries the typed projected window (display only - issuer_cadence, not this gate)
+        "expected_window": (_expected_window_for(ticker, decision_at) if ned.get("state") == NOT_YET_ANNOUNCED else None),
         "next_catalyst": next_catalyst,
         "invalidation": inv,
         "capital_authority_survives": survives,
         "pack": pack,
         "consumers": list(consumers or []),
+        "disclosures": validate_disclosure_rows(disclosures or [], ticker=ticker),
+        "disclosure_completeness": disclosure_completeness(events or [], disclosures or []),
     }
 
 
@@ -525,7 +540,7 @@ def held_direct_stock_population(portfolio_doc) -> dict:
             "basis": "portfolio_data stocks[] — the broker book (R4.2), not the review store"}
 
 
-def coverage_verdict(population, reviews, *, discovery_corpus_hits=None) -> dict:
+def coverage_verdict(population, reviews, *, discovery_corpus_hits=None, _produce=True, exceptions=None) -> dict:
     """§7.2 / §14 — every held direct stock has ONE issuer-specific evidence disposition.
 
     ⚑ MISSING IS AN ERROR, NOT 'NO NEWS'. And a mid-month brief or an email corpus may never
@@ -535,13 +550,18 @@ def coverage_verdict(population, reviews, *, discovery_corpus_hits=None) -> dict
         return {"state": "DISABLED", "covered": False,
                 "why": ("isa_policy.V2_FLAGS['issuer_freshness'] is False. DISABLED reads as "
                         "UNKNOWN and never as covered (R4.3).")}
-    _fi_mark("issuer_freshness", "coverage_verdict")   # CAP-issuer_evidence_coverage producer
+    if _produce:   # ISA-0713 (P10r): report() RE-READS a written artefact (_produce=False) and is never counted
+        _fi_mark("issuer_freshness", "coverage_verdict")   # CAP-issuer_evidence_coverage producer
     expected = list((population or {}).get("expected") or [])
     by_ticker = {}
     for r in reviews or []:
         by_ticker.setdefault(str(r.get("ticker") or "").upper(), []).append(r)
     produced = [t for t in expected if by_ticker.get(t)]
-    missing = [t for t in expected if not by_ticker.get(t)]
+    # ISA-0996 (P10ah R19): a held name with no review may be covered ONLY by a typed, validated per-name exception
+    #   (issuer_review_exceptions_[month].jsonl). It is UNREVIEWED, rendered as such, and never 'no news'.
+    _exc = {str(k).upper(): v for k, v in (exceptions or {}).items() if not validate_exception(v)}
+    excepted = [t for t in expected if not by_ticker.get(t) and t in _exc]
+    missing = [t for t in expected if not by_ticker.get(t) and t not in _exc]
     unestablished = [t for t in produced
                      if any(x.get("capital_authority_survives") == "UNESTABLISHED"
                             for x in by_ticker[t])]
@@ -549,11 +569,14 @@ def coverage_verdict(population, reviews, *, discovery_corpus_hits=None) -> dict
     vals = (population or {}).get("value_gbp") or {}
     missing_gbp = round(sum(vals.get(t) or 0 for t in missing), 2)
     return {
-        "state": "COMPLETE" if not missing else "INCOMPLETE",
+        "state": ("INCOMPLETE" if missing else "COMPLETE_WITH_EXCEPTIONS" if excepted else "COMPLETE"),
         "covered": not missing,
         "n_expected": len(expected), "n_produced": len(produced),
         "expected": expected, "produced": produced,
         "missing": missing, "missing_gbp": missing_gbp,
+        "excepted": excepted, "excepted_gbp": round(sum(vals.get(t) or 0 for t in excepted), 2),
+        "exceptions": {t: {k: _exc[t].get(k) for k in ("reason_code", "why", "recorded_by", "recorded_at", "review_due_by")}
+                       for t in excepted},
         "unestablished": unestablished,
         "not_in_population": extra,
         "discovery_corpus": {
@@ -661,6 +684,12 @@ def write(doc, here=None, month_label=None) -> str:
         raise ValueError(
             "issuer_freshness: refusing to write %s — coverage is INCOMPLETE (%s). %s"
             % (month_label, ", ".join(cov.get("missing") or []), cov.get("why")))
+    unv = [(rv.get("ticker"), d.get("disclosure_id")) for rv in doc.get("reviews") or []
+           for d in rv.get("disclosures") or [] if not d.get("verdict")]
+    if unv:                                                          # ISA-0930: no unchecked figure is ever stored
+        doc = dict(doc, reviews=[gate_review(rv, month_label, here, as_of=doc.get("as_of"))
+                                 if any(not d.get("verdict") for d in rv.get("disclosures") or []) else rv
+                                 for rv in doc.get("reviews") or []])
     path = path_for(month_label, here)
     fd, tmp = tempfile.mkstemp(dir=here, prefix=".issuer_reviews_", suffix=".json.tmp")
     try:
@@ -671,6 +700,251 @@ def write(doc, here=None, month_label=None) -> str:
         if os.path.exists(tmp):
             os.remove(tmp)
     return path
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════
+# ISA-0930 B4 (02-Dec-2026, AA ISA-0930-ER12-METHOD-2026-12-02 a662c531) — ISSUER DISCLOSURES
+# Claude extracts issuer-published figures at Step 10.0b; CODE decides admission. Every row ends ADMITTED,
+# SENSITIVITY_ONLY:<reason> (enters ER12 only as a mandatory sensitivity) or INADMISSIBLE:<gate> (recorded, shown,
+# never used). A gate failure is a recorded refusal, never a wrong number.
+#   G1 the verbatim quote contains every extracted number (thousands/decimal separators, %, m/bn normalised)
+#   G2 the period maps to the record's fiscal calendar: guidance FY0/FY1 only; actuals completed by as_of
+#   G3 published_at <= as_of, source is the issuer or a regulated filing, URL present
+#   G4 scale/currency sanity: revenue/EPS x0.5-2.0 of the same-FY consensus; margins in (-50%, 80%)
+#   G5 definition reconciliation: an ACTUAL from the SAME document for a completed period matches the provider
+#      figure (75bp on margins, 3% relative on absolutes); otherwise guidance is SENSITIVITY_ONLY
+#   G6 completeness: a GUIDANCE_CHANGE event with no guidance row leaves the case INCOMPLETE (disclosure_completeness)
+# ═════════════════════════════════════════════════════════════════════════════════════════
+DISCLOSURE_KINDS = ("GUIDANCE", "ACTUAL")
+DISCLOSURE_METRICS = ("REVENUE", "EBITDA", "EBITDA_MARGIN", "EPS", "NET_DEBT")
+DISCLOSURE_SOURCE_KINDS = ("ISSUER", "REGULATED_FILING")
+DISCLOSURE_SCALES = {"UNIT": 1.0, "THOUSAND": 1e3, "MILLION": 1e6, "BILLION": 1e9}
+DISCLOSURE_REQUIRED = ("disclosure_id", "kind", "metric", "quote", "url", "source_kind", "published_at")
+GUIDANCE_SCALE_BOUNDS = (0.5, 2.0)          # G4 (R12.3 CAPITAL_GATING)
+GUIDANCE_MARGIN_BOUNDS = (-0.5, 0.8)        # G4 (R12.3 CAPITAL_GATING)
+DEFINITION_TOL_MARGIN = 0.0075              # G5 75bp (R12.3 CAPITAL_GATING)
+DEFINITION_TOL_REL = 0.03                   # G5 3% relative (R12.3 CAPITAL_GATING)
+ADMITTED = "ADMITTED"
+
+
+def validate_disclosure_rows(rows, *, ticker=None) -> list:
+    """Schema check (ValueError on a malformed row - a typed refusal at the boundary, nothing written)."""
+    out = []
+    for i, r in enumerate(rows or []):
+        if not isinstance(r, dict):
+            raise ValueError("disclosure %d is not an object" % i)
+        miss = [k for k in DISCLOSURE_REQUIRED if r.get(k) in (None, "")]
+        if miss:
+            raise ValueError("disclosure %s: missing %s" % (r.get("disclosure_id", i), ", ".join(miss)))
+        if str(r["kind"]).upper() not in DISCLOSURE_KINDS or str(r["metric"]).upper() not in DISCLOSURE_METRICS:
+            raise ValueError("disclosure %s: kind %r / metric %r not in the declared taxonomy" % (r["disclosure_id"], r["kind"], r["metric"]))
+        if all(r.get(k) is None for k in ("low", "high", "point")):
+            raise ValueError("disclosure %s: no number (low/high/point)" % r["disclosure_id"])
+        row = dict(r, kind=str(r["kind"]).upper(), metric=str(r["metric"]).upper())
+        if ticker is not None:
+            row.setdefault("ticker", str(ticker).upper())
+        out.append(row)
+    return out
+
+
+def disclosure_completeness(events, rows) -> dict:
+    """G6 -> {state COMPLETE|INCOMPLETE|NOT_APPLICABLE, missing_event_ids}."""
+    gc = [e.get("event_id") for e in (events or []) if (e or {}).get("event_type") == "GUIDANCE_CHANGE"]
+    if not gc:
+        return {"state": "NOT_APPLICABLE", "missing_event_ids": []}
+    has = any(str((r or {}).get("kind") or "").upper() == "GUIDANCE" for r in (rows or []))
+    return ({"state": "COMPLETE", "missing_event_ids": []} if has else
+            {"state": "INCOMPLETE", "missing_event_ids": gc,
+             "why": "a GUIDANCE_CHANGE event is recorded but no guidance disclosure row - the event cannot be "
+                    "'forgotten' in either direction (ISA-0930 G6)"})
+
+
+def _quote_numbers(q) -> set:
+    q = re.sub(r"(?<=\d)[  '](?=\d)", "", str(q or ""))
+    out = set()
+    for tok in re.findall(r"\d[\d.,]*\d|\d", q):
+        for c in (tok.replace(",", ""), tok.replace(".", "").replace(",", ".")):
+            try:
+                out.add(float(c))
+            except ValueError:
+                pass
+        if re.fullmatch(r"\d{1,3}(,\d{3})+", tok) is None and "," in tok and "." not in tok:
+            try:
+                out.add(float(tok.replace(",", ".")))
+            except ValueError:
+                pass
+    return out
+
+
+def _in_quote(x, nums) -> bool:
+    return any(abs(x - n) <= 1e-9 * max(1.0, abs(x)) for n in nums)
+
+
+def _mid(r):
+    lo, hi, pt = r.get("low"), r.get("high"), r.get("point")
+    try:
+        if pt is not None:
+            return float(pt)
+        return (float(lo) + float(hi)) / 2.0 if lo is not None and hi is not None else float(lo if lo is not None else hi)
+    except (TypeError, ValueError):
+        return None
+
+
+def _provider_period(rec, start, end, as_of):
+    """Sum of the provider's quarterly REVENUE/EBITDA over (start, end] -> (rev, ebitda) or None."""
+    import horizon_value as _hv
+    q = _hv._not_after(rec.get("income_stmt_quarterly") or {}, as_of)
+    n = int(round((end - start).days / 91.3))
+    cols = [(d, c) for d, c in q.items() if _d(d) is not None and start < _d(d) <= end]
+    if n < 1 or len(cols) != n:
+        return None
+    rv = [_hv._num((c or {}).get("Total Revenue")) for _, c in cols]
+    eb = [_hv._num((c or {}).get("EBITDA")) for _, c in cols]
+    if any(v is None for v in rv + eb) or sum(rv) <= 0:
+        return None
+    return sum(rv), sum(eb)
+
+
+def gate_disclosures(rows, *, rec, as_of, events=None) -> list:
+    """ISA-0930 G1-G5 on every row -> new rows with `verdict` and `gates`. Deterministic, never raises.
+    `rec` is the name's PIT capture record (consensus, fiscal calendar, quarterly statements)."""
+    _fi_mark("issuer_freshness", "gate_disclosures")
+    import horizon_value as _hv
+    asd = _d(as_of)
+    rec = rec or {}
+    info = rec.get("info") or {}
+    repc = info.get("financialCurrency") or info.get("currency")
+    try:
+        _w0, fy0_end, _why = _hv._fiscal(rec, asd) if asd else (None, None, "no as_of")
+    except Exception:                                                   # noqa: BLE001
+        fy0_end = None
+    out = []
+    for r0 in rows or []:
+        r = dict(r0)
+        g = {}
+        verdict = None
+        kind, metric = str(r.get("kind") or "").upper(), str(r.get("metric") or "").upper()
+        mult = DISCLOSURE_SCALES.get(str(r.get("scale") or "UNIT").upper())
+        nums = _quote_numbers(r.get("quote"))
+        vals = [v for v in (r.get("low"), r.get("high"), r.get("point")) if v is not None]
+        try:
+            vals = [float(v) for v in vals]
+        except (TypeError, ValueError):
+            vals = []
+        g["G1"] = bool(vals) and all(_in_quote(v, nums) for v in vals)
+        if not g["G1"]:
+            verdict = "INADMISSIBLE:G1_QUOTE"
+        seg = None
+        if verdict is None:
+            if kind == "GUIDANCE":
+                seg = _hv.fy_segment(r.get("fiscal_period"), fy0_end) if fy0_end else None
+                g["G2"] = seg is not None
+            else:
+                ps, pe = _d(r.get("period_start")), _d(r.get("period_end"))
+                g["G2"] = bool(ps and pe and ps < pe and asd and pe <= asd)
+            if not g["G2"]:
+                verdict = "INADMISSIBLE:G2_PERIOD"
+        if verdict is None:
+            pub = _d(r.get("published_at"))
+            g["G3"] = bool(pub and asd and pub <= asd and str(r.get("source_kind") or "").upper() in DISCLOSURE_SOURCE_KINDS
+                           and str(r.get("url") or "").startswith(("http://", "https://")))
+            if not g["G3"]:
+                verdict = "INADMISSIBLE:G3_SOURCE_OR_PIT"
+        if verdict is None:
+            m = _mid(r)
+            ok4 = m is not None and mult is not None
+            if ok4 and metric in ("REVENUE", "EBITDA", "NET_DEBT", "EPS") and r.get("currency") and repc \
+                    and str(r.get("currency")).upper() != str(repc).upper():
+                ok4 = False
+                r["gate_note"] = "currency %s != reporting %s" % (r.get("currency"), repc)
+            if ok4 and kind == "GUIDANCE":
+                key = {"FY0": "0y", "FY1": "+1y"}[seg]
+                if metric in ("REVENUE", "EBITDA"):
+                    cr = _hv._num(((rec.get("revenue_estimate") or {}).get(key) or {}).get("avg"))
+                    if cr is None or cr <= 0:
+                        ok4 = False
+                    elif metric == "REVENUE":
+                        ok4 = GUIDANCE_SCALE_BOUNDS[0] <= m * mult / cr <= GUIDANCE_SCALE_BOUNDS[1]
+                    else:
+                        ok4 = GUIDANCE_MARGIN_BOUNDS[0] < m * mult / cr < GUIDANCE_MARGIN_BOUNDS[1]
+                elif metric == "EBITDA_MARGIN":
+                    fr = m / 100.0 if str(r.get("unit") or "PCT").upper() == "PCT" else m
+                    ok4 = GUIDANCE_MARGIN_BOUNDS[0] < fr < GUIDANCE_MARGIN_BOUNDS[1]
+                elif metric == "EPS":
+                    ce = _hv._num(((rec.get("eps_estimate") or {}).get(key) or {}).get("avg"))
+                    ok4 = ce is not None and ce > 0 and m > 0 and GUIDANCE_SCALE_BOUNDS[0] <= m / ce <= GUIDANCE_SCALE_BOUNDS[1]
+            elif ok4 and metric == "EBITDA_MARGIN":
+                fr = m / 100.0 if str(r.get("unit") or "PCT").upper() == "PCT" else m
+                ok4 = GUIDANCE_MARGIN_BOUNDS[0] < fr < GUIDANCE_MARGIN_BOUNDS[1]
+            g["G4"] = bool(ok4)
+            if not g["G4"]:
+                verdict = "INADMISSIBLE:G4_SCALE_OR_CURRENCY"
+        if verdict is None and kind == "ACTUAL" and metric in ("REVENUE", "EBITDA", "EBITDA_MARGIN"):
+            pv = _provider_period(rec, _d(r.get("period_start")), _d(r.get("period_end")), asd)
+            m = _mid(r)
+            if pv is None:
+                g["G5"] = None
+                verdict = "SENSITIVITY_ONLY:PROVIDER_PERIOD_UNAVAILABLE"
+            else:
+                if metric == "EBITDA_MARGIN":
+                    fr = m / 100.0 if str(r.get("unit") or "PCT").upper() == "PCT" else m
+                    g["G5"] = abs(fr - pv[1] / pv[0]) <= DEFINITION_TOL_MARGIN
+                    r["provider_value"] = round(pv[1] / pv[0], 6)
+                else:
+                    ref = pv[0] if metric == "REVENUE" else pv[1]
+                    g["G5"] = ref != 0 and abs(m * mult - ref) / abs(ref) <= DEFINITION_TOL_REL
+                    r["provider_value"] = ref
+                verdict = ADMITTED if g["G5"] else "SENSITIVITY_ONLY:DEFINITION_CONFLICT"
+        r["gates"], r["verdict"] = g, verdict
+        out.append(r)
+    # G5 for guidance: EBITDA / EBITDA_MARGIN guidance needs a reconciled ACTUAL from the SAME document
+    for r in out:
+        if r["verdict"] is not None or r["kind"] != "GUIDANCE":
+            continue
+        if r["metric"] in ("EBITDA", "EBITDA_MARGIN"):
+            same = [a for a in out if a["kind"] == "ACTUAL" and a.get("url") == r.get("url")
+                    and a["metric"] in ("EBITDA", "EBITDA_MARGIN")]
+            if any(a["verdict"] == ADMITTED for a in same):
+                r["gates"]["G5"], r["verdict"] = True, ADMITTED
+            elif any(a["verdict"] == "SENSITIVITY_ONLY:DEFINITION_CONFLICT" for a in same):
+                r["gates"]["G5"], r["verdict"] = False, "SENSITIVITY_ONLY:DEFINITION_CONFLICT"
+            else:
+                r["gates"]["G5"], r["verdict"] = None, "SENSITIVITY_ONLY:DEFINITION_UNVERIFIED"
+        else:
+            r["gates"]["G5"], r["verdict"] = "NOT_REQUIRED", ADMITTED
+    return out
+
+
+def _pit_record(month_label, ticker, here=None):
+    p = os.path.join(here or HERE, "pit_capture_%s.jsonl" % month_label)
+    if not os.path.exists(p):
+        return None
+    hit = None
+    with open(p, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if str(r.get("ticker") or "").upper() == str(ticker).upper():
+                hit = r                                      # the LAST capture of the month wins
+    return hit
+
+
+def gate_review(review, month_label, here=None, as_of=None) -> dict:
+    """Store-time gating: every disclosure row leaves with a verdict. No PIT record -> every row
+    INADMISSIBLE:G0_NO_PIT_RECORD (a verdict, never an unchecked row)."""
+    rows = review.get("disclosures") or []
+    if not rows:
+        return review
+    rec = _pit_record(month_label, review.get("ticker"), here)
+    as_of = as_of or review.get("decision_at") or datetime.date.today().isoformat()
+    if rec is None:
+        gated = [dict(r, gates={}, verdict="INADMISSIBLE:G0_NO_PIT_RECORD") for r in rows]
+    else:
+        gated = gate_disclosures(rows, rec=rec, as_of=as_of, events=review.get("events"))
+    return dict(review, disclosures=gated,
+                disclosure_completeness=disclosure_completeness(review.get("events") or [], gated))
 
 
 NEW_NAME_ROUTE = "main"
@@ -707,7 +981,7 @@ def add_review(month_label, review, here=None) -> dict:
             superseded.append(r.get("review_id"))
         else:
             keep.append(r)
-    row = dict(review)
+    row = gate_review(dict(review), month_label, here)              # ISA-0930: every disclosure row leaves with a verdict
     row["ticker"] = t
     if superseded:
         row["superseded_review_ids"] = [x for x in superseded if x]
@@ -722,6 +996,170 @@ def add_review(month_label, review, here=None) -> dict:
             "capital_authority_survives": row.get("capital_authority_survives"),
             "coverage": (doc["coverage"] or {}).get("state"),
             "next": "re-run the engine: python3 capital_decision_engine.py --month %s (the review STALES the receipt)" % month_label}
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════
+# ISA-0996 (P10ah R19, Raj 05-Dec 'reviewed every month, without fail'; BuildSpec approved 10-Dec-2026)
+# ═════════════════════════════════════════════════════════════════════════════════════════
+EXCEPTION_REASONS = ("ISSUER_SOURCES_UNREACHABLE", "TRADING_SUSPENDED", "POSITION_EXITED_THIS_MONTH")
+EXCEPTION_WHY_MIN_CHARS = 40
+EXCEPTION_MIN_ATTEMPTS = 2          # ISSUER_SOURCES_UNREACHABLE: at least two named sources tried
+COMPLETENESS_OK = ("COMPLETE", "COMPLETE_WITH_EXCEPTIONS")
+COVERAGE_HISTORY = "issuer_review_coverage_history.jsonl"
+
+
+def exceptions_path(month_label, here=None) -> str:
+    return os.path.join(here or HERE, "issuer_review_exceptions_%s.jsonl" % month_label)
+
+
+def validate_exception(rec) -> list:
+    """Problems with a per-name exception ([] = admissible). Typed reason, a reason that names what was tried, the
+    attempts for an unreachable source, who recorded it and when the review is due."""
+    p = []
+    rec = rec if isinstance(rec, dict) else {}
+    if not str(rec.get("ticker") or "").strip():
+        p.append("ticker missing")
+    if rec.get("reason_code") not in EXCEPTION_REASONS:
+        p.append("reason_code %r not one of %s" % (rec.get("reason_code"), list(EXCEPTION_REASONS)))
+    if len(str(rec.get("why") or "").strip()) < EXCEPTION_WHY_MIN_CHARS:
+        p.append("why shorter than %d characters - name the sources tried and what failed" % EXCEPTION_WHY_MIN_CHARS)
+    if rec.get("reason_code") == "ISSUER_SOURCES_UNREACHABLE":
+        att = [a for a in (rec.get("attempts") or []) if isinstance(a, dict) and a.get("source") and a.get("result")]
+        if len(att) < EXCEPTION_MIN_ATTEMPTS:
+            p.append("ISSUER_SOURCES_UNREACHABLE needs >= %d attempts {source, url, at, result}" % EXCEPTION_MIN_ATTEMPTS)
+    if not str(rec.get("recorded_by") or "").strip():
+        p.append("recorded_by missing")
+    if not _d(rec.get("review_due_by")):
+        p.append("review_due_by (a date) missing")
+    return p
+
+
+def load_exceptions(month_label, here=None) -> dict:
+    """{TICKER: latest admissible exception} for the month (append-only file; last admissible record wins)."""
+    out = {}
+    pth = exceptions_path(month_label, here)
+    if not os.path.exists(pth):
+        return out
+    with open(pth, encoding="utf-8") as fh:
+        for ln in fh:
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            if not validate_exception(r):
+                out[str(r["ticker"]).upper()] = r
+    return out
+
+
+def add_exception(month_label, rec, here=None) -> dict:
+    """Append ONE typed per-name exception. REFUSES (ValueError) an untyped / thin record or a name not held."""
+    here = here or HERE
+    rec = dict(rec or {})
+    rec["ticker"] = str(rec.get("ticker") or "").upper()
+    probs = validate_exception(rec)
+    pf = portfolio_path(month_label, here)
+    if os.path.exists(pf):
+        with open(pf, encoding="utf-8") as fh:
+            pop = held_direct_stock_population(json.load(fh))
+        if rec["ticker"] and rec["ticker"] not in pop["expected"]:
+            probs.append("%s is not a held direct stock this month (population %s)" % (rec["ticker"], pop["expected"]))
+    if probs:
+        raise ValueError("issuer review exception REFUSED: " + "; ".join(probs))
+    rec.setdefault("recorded_at", datetime.datetime.now().isoformat(timespec="seconds"))
+    rec["record_kind"] = "ISSUER_REVIEW_EXCEPTION"
+    with open(exceptions_path(month_label, here), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+    return {"recorded": rec["ticker"], "reason_code": rec["reason_code"], "month": month_label}
+
+
+def review_completeness(month_label, here=None, *, write_history=False) -> dict:
+    """ISA-0996: the ONE held-book issuer-review completeness verdict. Consumed by Checkpoint-D tick 16 and the email
+    build (both REFUSE unless COMPLETE / COMPLETE_WITH_EXCEPTIONS) and rendered as the s7 per-name table.
+    ABSENT (no Step 5.0 document) and INCOMPLETE (a held name with neither a review nor a typed exception) refuse.
+    Never raises."""
+    here = here or HERE
+    out = {"month": month_label, "rule": "ISA-0996: every held direct stock reviewed every month, or a typed exception"}
+    try:
+        try:
+            import isa_policy as _pol
+            on = _pol.flag("issuer_review_completeness_gate")
+        except KeyError:
+            on = True
+        if not on:
+            out.update(state="GATE_DISABLED", ok=True, why="isa_policy.V2_FLAGS['issuer_review_completeness_gate'] is "
+                       "False - recorded, never silent (R4.13)")
+            return out
+        pf = portfolio_path(month_label, here)
+        if not os.path.exists(pf):
+            out.update(state="UNREADABLE", ok=False, why="%s absent - the held population cannot be established"
+                       % os.path.basename(pf))
+            return out
+        with open(pf, encoding="utf-8") as fh:
+            pop = held_direct_stock_population(json.load(fh))
+        exc = load_exceptions(month_label, here)
+        doc = load(month_label, here)
+        out["population"] = {"n": pop["n_expected"], "total_gbp": pop["total_gbp"], "expected": pop["expected"]}
+        if doc is None:
+            out.update(state="ABSENT", ok=False, n_reviewed=0, n_exceptions=0, missing=pop["expected"],
+                       missing_gbp=pop["total_gbp"],
+                       why="%s absent - Step 5.0 (issuer review of every held stock) has not been written this month"
+                           % os.path.basename(path_for(month_label, here)))
+        else:
+            cov = coverage_verdict(pop, doc.get("reviews") or [], exceptions=exc, _produce=False)
+            out.update(state=cov["state"], ok=cov["state"] in COMPLETENESS_OK, n_reviewed=cov["n_produced"],
+                       n_exceptions=len(cov.get("excepted") or []), missing=cov["missing"], missing_gbp=cov["missing_gbp"],
+                       excepted=cov.get("excepted") or [], why=cov["why"])
+        by = {}
+        for r in ((doc or {}).get("reviews") or []):
+            by.setdefault(str(r.get("ticker") or "").upper(), r)
+        rows = []
+        for t in pop["expected"]:
+            r = by.get(t)
+            if r:
+                rows.append({"ticker": t, "value_gbp": pop["value_gbp"].get(t), "reviewed": True,
+                             "capital_authority": r.get("capital_authority_survives"),
+                             "n_events": len(r.get("events") or []), "next_event": r.get("next_event_date"),
+                             "next_event_state": r.get("next_event_state"),
+                             "pack_complete": (r.get("source_coverage") or {}).get("pack_complete")})
+            elif t in exc:
+                rows.append({"ticker": t, "value_gbp": pop["value_gbp"].get(t), "reviewed": False,
+                             "unreviewed_reason": exc[t].get("reason_code"), "why": exc[t].get("why"),
+                             "review_due_by": exc[t].get("review_due_by")})
+            else:
+                rows.append({"ticker": t, "value_gbp": pop["value_gbp"].get(t), "reviewed": False,
+                             "unreviewed_reason": "MISSING"})
+        out["rows"] = rows
+        if write_history:
+            out["history"] = record_coverage_history(out, here)
+        return out
+    except Exception as exc_:                                           # noqa: BLE001
+        out.update(state="UNREADABLE", ok=False, why="%s: %s" % (type(exc_).__name__, exc_))
+        return out
+
+
+def record_coverage_history(verdict, here=None) -> str:
+    """Learning row (L-HELD-ISSUER-COVERAGE): one per distinct (month, state, counts); idempotent on re-runs."""
+    here = here or HERE
+    row = {"month": verdict.get("month"), "state": verdict.get("state"),
+           "n_held": (verdict.get("population") or {}).get("n"), "n_reviewed": verdict.get("n_reviewed"),
+           "n_exceptions": verdict.get("n_exceptions"),
+           "exception_codes": sorted({r.get("unreviewed_reason") for r in verdict.get("rows") or [] if not r.get("reviewed")}),
+           "n_events": sum(r.get("n_events") or 0 for r in verdict.get("rows") or []),
+           "authority_changed": sorted(r["ticker"] for r in verdict.get("rows") or []
+                                       if r.get("reviewed") and r.get("capital_authority") not in (None, "SURVIVES_UNCHANGED"))}
+    pth = os.path.join(here, COVERAGE_HISTORY)
+    key = json.dumps(row, sort_keys=True)
+    if os.path.exists(pth):
+        with open(pth, encoding="utf-8") as fh:
+            for ln in fh:
+                try:
+                    if json.dumps({k: v for k, v in json.loads(ln).items() if k != "recorded_at"}, sort_keys=True) == key:
+                        return "UNCHANGED"
+                except ValueError:
+                    continue
+    with open(pth, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(dict(row, recorded_at=datetime.datetime.now().isoformat(timespec="seconds")), sort_keys=True) + "\n")
+    return "APPENDED"
 
 
 def load(month_label, here=None):
@@ -962,6 +1400,8 @@ def _selftest(verbose: bool = True) -> int:
                                                    for q in RESEARCH_QUESTIONS}),
                         next_event_date=resolve_event_date(
                             [A("ISSUER_IR_FILING_EXCHANGE", source="IR", not_announced=True)]))
+    ok("ISA-1003: a NOT_YET_ANNOUNCED review carries a typed expected_window (never absent, never a gate input)",
+       (_na.get("expected_window") or {}).get("state") in ("UNKNOWN", "ESTIMATED_FROM_CADENCE"), _na.get("expected_window"))
     ok("⚑ NOT_YET_ANNOUNCED does NOT block new capital — an established fact about the world "
        "must not be treated as a data failure (the two-states defect, at the capital boundary)",
        capital_disposition(_na, action="NEW_CAPITAL", as_of="2026-09-20")["disposition"] == ALLOW)
@@ -1034,9 +1474,154 @@ def _selftest(verbose: bool = True) -> int:
                    "next_event_state", "next_event_resolved_by", "invalidation",
                    "capital_authority_survives", "source_coverage", "events"})
 
+    # ── ISA-0930 B4: disclosure gates G1-G6 ─────────────────────────────────────────────────
+    import horizon_value as _hv930
+    _rec = _hv930._fx()
+    _U = "https://ir.example.com/q3-2026.pdf"
+    _act = {"disclosure_id": "A1", "kind": "ACTUAL", "metric": "EBITDA_MARGIN", "period_start": "2025-12-24",
+            "period_end": "2026-09-24", "point": 20.0, "unit": "PCT", "quote": "9M EBITDA margin of 20.0%",
+            "url": _U, "source_kind": "ISSUER", "published_at": "2026-09-24"}
+    _gd = {"disclosure_id": "G1", "kind": "GUIDANCE", "metric": "EBITDA_MARGIN", "fiscal_period": "FY2026", "low": 22.0,
+           "high": 26.0, "unit": "PCT", "quote": "FY2026 EBITDA margin guidance of 22-26%", "url": _U,
+           "source_kind": "ISSUER", "published_at": "2026-09-24"}
+    _v = {r["disclosure_id"]: r["verdict"] for r in gate_disclosures([_act, _gd], rec=_rec, as_of="2026-09-24")}
+    ok("ISA-0930 POSITIVE: reconciled actual (G5 within 75bp of the provider 9M margin) admits the same document's guidance",
+       _v == {"A1": "ADMITTED", "G1": "ADMITTED"}, _v)
+    def _one(row, extra=()):
+        return {r["disclosure_id"]: r["verdict"] for r in gate_disclosures([row] + list(extra), rec=_rec, as_of="2026-09-24")}[row["disclosure_id"]]
+    ok("ISA-0930 MUST-FIRE (G1): a number absent from the verbatim quote -> INADMISSIBLE:G1_QUOTE",
+       _one(dict(_gd, quote="FY2026 EBITDA margin guidance raised")) == "INADMISSIBLE:G1_QUOTE")
+    ok("ISA-0930 MUST-FIRE (G2): guidance for FY2028 (not FY0/FY1) -> INADMISSIBLE:G2_PERIOD",
+       _one(dict(_gd, fiscal_period="FY2028", quote="FY2028 EBITDA margin 22-26%")) == "INADMISSIBLE:G2_PERIOD")
+    ok("ISA-0930 MUST-FIRE (G3): published after as_of (not point-in-time) -> INADMISSIBLE:G3_SOURCE_OR_PIT",
+       _one(dict(_gd, published_at="2026-09-25")) == "INADMISSIBLE:G3_SOURCE_OR_PIT")
+    ok("ISA-0930 MUST-FIRE (G3): a non-issuer source -> INADMISSIBLE:G3_SOURCE_OR_PIT",
+       _one(dict(_gd, source_kind="BLOG")) == "INADMISSIBLE:G3_SOURCE_OR_PIT")
+    ok("ISA-0930 MUST-FIRE (G4): a 95% margin -> INADMISSIBLE:G4_SCALE_OR_CURRENCY",
+       _one(dict(_gd, low=None, high=None, point=95.0, quote="FY2026 margin 95%")) == "INADMISSIBLE:G4_SCALE_OR_CURRENCY")
+    ok("ISA-0930 MUST-FIRE (G4): revenue guidance 5x consensus -> INADMISSIBLE:G4_SCALE_OR_CURRENCY",
+       _one({"disclosure_id": "R1", "kind": "GUIDANCE", "metric": "REVENUE", "fiscal_period": "FY2026", "point": 5000.0,
+             "currency": "USD", "quote": "revenue of 5,000", "url": _U, "source_kind": "ISSUER",
+             "published_at": "2026-09-24"}) == "INADMISSIBLE:G4_SCALE_OR_CURRENCY")
+    _vc = {r["disclosure_id"]: r["verdict"] for r in gate_disclosures([dict(_act, point=25.0, quote="9M EBITDA margin of 25.0%"), _gd],
+                                                                     rec=_rec, as_of="2026-09-24")}
+    ok("ISA-0930 MUST-FIRE (G5): issuer actual 25% vs provider 20% -> DEFINITION_CONFLICT; its guidance is SENSITIVITY_ONLY",
+       _vc == {"A1": "SENSITIVITY_ONLY:DEFINITION_CONFLICT", "G1": "SENSITIVITY_ONLY:DEFINITION_CONFLICT"}, _vc)
+    ok("ISA-0930 MUST-FIRE (G5): margin guidance with no actual in the same document -> SENSITIVITY_ONLY:DEFINITION_UNVERIFIED",
+       _one(_gd) == "SENSITIVITY_ONLY:DEFINITION_UNVERIFIED")
+    ok("ISA-0930 NEGATIVE CONTROL (G1): continental separators parse ('7,5 %' contains 7.5)",
+       _in_quote(7.5, _quote_numbers("marge d'EBITDA de 7,5 %")) and _in_quote(1800.9, _quote_numbers("EUR 1.800,9 Mio"))
+       and _in_quote(1800.9, _quote_numbers("EUR 1,800.9m")))
+    ok("ISA-0930 MUST-FIRE (G6): GUIDANCE_CHANGE event with no guidance row -> INCOMPLETE; with one -> COMPLETE",
+       disclosure_completeness([{"event_id": "E", "event_type": "GUIDANCE_CHANGE"}], [])["state"] == "INCOMPLETE"
+       and disclosure_completeness([{"event_id": "E", "event_type": "GUIDANCE_CHANGE"}], [_gd])["state"] == "COMPLETE"
+       and disclosure_completeness([], [])["state"] == "NOT_APPLICABLE")
+    try:
+        validate_disclosure_rows([dict(_gd, quote="")])
+        _bad = False
+    except ValueError:
+        _bad = True
+    ok("ISA-0930 MUST-FIRE: a row without its verbatim quote is refused at the boundary (ValueError)", _bad)
+    _gr = gate_review({"ticker": "NOPE", "disclosures": [_gd]}, "nomonth_0000", here=os.path.dirname(os.path.abspath(__file__)))
+    ok("ISA-0930 MUST-FIRE: no PIT record -> every row INADMISSIBLE:G0_NO_PIT_RECORD (never stored unchecked)",
+       [d["verdict"] for d in _gr["disclosures"]] == ["INADMISSIBLE:G0_NO_PIT_RECORD"])
+    # ── ISA-0713 (P10r): the Step 5.0 producer CLI path + report() is a re-read, never production ─────────────
+    import tempfile as _tf713
+    _marks713 = []
+    _saved713 = globals()["_fi_mark"]
+    globals()["_fi_mark"] = lambda *a, **k: _marks713.append(a)
+    try:
+        with _tf713.TemporaryDirectory() as _td713:
+            for _m713 in ("tst_2099", "tst2_2099", "tst3_2099"):
+                with open(os.path.join(_td713, "portfolio_data_%s.json" % _m713), "w", encoding="utf-8") as _fh713:
+                    json.dump(_pf, _fh713)
+            _six = _five + [_rev("QBTS")]
+            _w = write_reviews("tst_2099", _six, here=_td713)
+            ok("ISA-0713 MUST-FIRE: write_reviews reconciles N->N against the broker book and writes the artefact",
+               _w["coverage"] == "COMPLETE" and _w["n_expected"] == 6 and os.path.exists(path_for("tst_2099", _td713)), _w)
+            ok("ISA-0713 MUST-FIRE: the producer marks coverage_verdict exactly once",
+               _marks713.count(("issuer_freshness", "coverage_verdict")) == 1, _marks713)
+            try:
+                write_reviews("tst2_2099", _five, here=_td713)
+                _ref713 = False
+            except ValueError as _e713:
+                _ref713 = "INCOMPLETE" in str(_e713) and "QBTS" in str(_e713)
+            ok("ISA-0713 MUST-FIRE: 5 of 6 held names -> REFUSED (INCOMPLETE is an ERROR, never 'no news'), nothing written",
+               _ref713 and not os.path.exists(path_for("tst2_2099", _td713)))
+            _marks713.clear()
+            _rp = report("tst_2099", here=_td713)
+            ok("ISA-0713 NEGATIVE CONTROL: report() re-reads the written artefact (COMPLETE) WITHOUT marking - the "
+               "Oct/Nov wrong-month false green cannot recur", _rp.get("state") == "COMPLETE" and not _marks713, (_rp.get("state"), _marks713))
+            _doc713 = {"reviews": _six, "new_name_reviews": ["NVDA"]}
+            _w2 = write_reviews("tst3_2099", _doc713, here=_td713)
+            ok("ISA-0713: a doc input keeps its new_name_reviews and still counts only the held population",
+               _w2["n_expected"] == 6 and load("tst3_2099", _td713).get("new_name_reviews") == ["NVDA"], _w2)
+            try:
+                write_reviews("nobook_2099", _six, here=_td713)
+                _nb713 = False
+            except ValueError:
+                _nb713 = True
+            ok("ISA-0713 MUST-FIRE: no broker book for the month -> REFUSED (the population is UNKNOWN, not zero)", _nb713)
+    finally:
+        globals()["_fi_mark"] = _saved713
     if verbose:
         print("\nissuer_freshness selftest: %d FAIL(s)%s"
               % (len(fails), (": " + ", ".join(fails)) if fails else ""))
+    # ── ISA-0996 (P10ah R19): held-book review completeness ───────────────────────────────────────────
+    import tempfile as _tf96
+    _d96 = _tf96.mkdtemp(prefix="if96_")
+    json.dump({"stocks": [{"ticker": "AAA", "value_gbp": 100.0}, {"ticker": "BBB", "value_gbp": 50.0}]},
+              open(os.path.join(_d96, "portfolio_data_x_2026.json"), "w"))
+    _pp = portfolio_path("x_2026", _d96)
+    if os.path.basename(_pp) != "portfolio_data_x_2026.json":
+        json.dump({"stocks": [{"ticker": "AAA", "value_gbp": 100.0}, {"ticker": "BBB", "value_gbp": 50.0}]}, open(_pp, "w"))
+    _v0 = review_completeness("x_2026", _d96)
+    ok("ISA-0996 MUST-FIRE: no Step 5.0 document -> ABSENT, not ok, every held name missing with its GBP",
+       _v0["state"] == "ABSENT" and _v0["ok"] is False and _v0["missing"] == ["AAA", "BBB"] and _v0["missing_gbp"] == 150.0, _v0)
+    json.dump({"month_label": "x_2026", "reviews": [{"ticker": "AAA", "capital_authority_survives": "SURVIVES_UNCHANGED",
+                                                    "events": []}]}, open(path_for("x_2026", _d96), "w"))
+    _v1 = review_completeness("x_2026", _d96)
+    ok("ISA-0996 MUST-FIRE: 1 of 2 reviewed, no exception -> INCOMPLETE naming BBB and GBP 50",
+       _v1["state"] == "INCOMPLETE" and _v1["missing"] == ["BBB"] and _v1["missing_gbp"] == 50.0 and not _v1["ok"], _v1)
+    _bad = {"ticker": "BBB", "reason_code": "NO_NEWS", "why": "short", "recorded_by": "Claude", "review_due_by": "2027-01-10"}
+    try:
+        add_exception("x_2026", _bad, _d96)
+        ok("ISA-0996 MUST-FIRE: an untyped / thin exception is REFUSED at write", False)
+    except ValueError as _e96:
+        ok("ISA-0996 MUST-FIRE: an untyped / thin exception is REFUSED at write", "reason_code" in str(_e96) and "why" in str(_e96))
+    _one = dict(_bad, reason_code="ISSUER_SOURCES_UNREACHABLE", why="issuer IR site and SEC EDGAR both returned errors all day",
+                attempts=[{"source": "issuer IR", "url": "u", "at": "t", "result": "HTTP 503"}])
+    try:
+        add_exception("x_2026", _one, _d96)
+        ok("ISA-0996 MUST-FIRE: ISSUER_SOURCES_UNREACHABLE with one attempt is REFUSED", False)
+    except ValueError as _e96b:
+        ok("ISA-0996 MUST-FIRE: ISSUER_SOURCES_UNREACHABLE with one attempt is REFUSED", "attempts" in str(_e96b))
+    try:
+        add_exception("x_2026", dict(_one, ticker="ZZZ", attempts=_one["attempts"] * 2), _d96)
+        ok("ISA-0996: an exception for a name not held is REFUSED", False)
+    except ValueError as _e96c:
+        ok("ISA-0996: an exception for a name not held is REFUSED", "not a held direct stock" in str(_e96c))
+    add_exception("x_2026", dict(_one, attempts=_one["attempts"] + [{"source": "EDGAR", "url": "u2", "at": "t", "result": "timeout"}]), _d96)
+    _v2 = review_completeness("x_2026", _d96, write_history=True)
+    ok("ISA-0996 NEGATIVE CONTROL: 1 reviewed + 1 typed exception -> COMPLETE_WITH_EXCEPTIONS, ok, the row UNREVIEWED with its reason",
+       _v2["state"] == "COMPLETE_WITH_EXCEPTIONS" and _v2["ok"] and _v2["n_exceptions"] == 1 and any(
+           r["ticker"] == "BBB" and r["unreviewed_reason"] == "ISSUER_SOURCES_UNREACHABLE" for r in _v2["rows"]), _v2)
+    ok("ISA-0996: the coverage history row is written once per distinct state (idempotent)",
+       _v2.get("history") == "APPENDED" and record_coverage_history(_v2, _d96) == "UNCHANGED")
+    json.dump({"month_label": "x_2026", "reviews": [{"ticker": t, "capital_authority_survives": "SURVIVES_UNCHANGED",
+                                                    "events": []} for t in ("AAA", "BBB")]}, open(path_for("x_2026", _d96), "w"))
+    ok("ISA-0996 NEGATIVE CONTROL: 2 of 2 reviewed -> COMPLETE", review_completeness("x_2026", _d96)["state"] == "COMPLETE")
+    try:
+        import isa_policy as _pol96
+        _sv96 = _pol96.V2_FLAGS.get("issuer_review_completeness_gate")
+        _pol96.V2_FLAGS["issuer_review_completeness_gate"] = False
+        ok("ISA-0996 ROLLBACK: the flag off -> GATE_DISABLED, recorded (never silent)",
+           review_completeness("nomonth", _d96)["state"] == "GATE_DISABLED")
+    finally:
+        if _sv96 is None:
+            _pol96.V2_FLAGS.pop("issuer_review_completeness_gate", None)
+        else:
+            _pol96.V2_FLAGS["issuer_review_completeness_gate"] = _sv96
     return 1 if fails else 0
 
 
@@ -1070,9 +1655,50 @@ def report(month=None, here=None) -> dict:
                         "gap, not a clean result (ISA-0713)."
                         % (os.path.basename(path_for(month, here)), pop["n_expected"],
                            pop["total_gbp"]))}
-    cov = coverage_verdict(pop, doc.get("reviews") or [])
+    cov = coverage_verdict(pop, doc.get("reviews") or [], _produce=False)   # a re-read, not production (ISA-0713 P10r)
     return {"month": month, "state": cov["state"], "population": pop, "coverage": cov,
             "why": cov["why"]}
+
+
+def write_reviews(month, reviews, here=None) -> dict:
+    """ISA-0713 (P10r): THE Step 5.0 producer. Reconciles the typed held-name reviews against the BROKER BOOK
+    population of portfolio_data_<month>.json (never the review store), computes the coverage verdict and writes
+    issuer_reviews_<month>.json. REFUSES an incomplete population (write() raises) - a missing name is an ERROR.
+    `reviews` is a list of issuer_review() rows or a doc with a `reviews` list (its new_name_reviews are kept)."""
+    here = here or HERE
+    src = reviews if isinstance(reviews, dict) else {"reviews": reviews}
+    rows = list(src.get("reviews") or [])
+    if not rows:
+        raise ValueError("issuer_freshness.write_reviews: no reviews supplied")
+    pf_path = portfolio_path(month, here)
+    if not os.path.exists(pf_path):
+        raise ValueError("issuer_freshness.write_reviews: %s absent - the expected population cannot be established"
+                         % os.path.basename(pf_path))
+    with open(pf_path, encoding="utf-8") as fh:
+        pop = held_direct_stock_population(json.load(fh))
+    cov = coverage_verdict(pop, rows, exceptions=load_exceptions(month, here))          # ISA-0996
+    doc = {"month_label": month, "population": pop, "coverage": cov, "reviews": rows}
+    if src.get("new_name_reviews"):
+        doc["new_name_reviews"] = sorted(set(src["new_name_reviews"]))
+    p = write(doc, here=here, month_label=month)
+    return {"path": p, "month": month, "coverage": cov.get("state"), "n_expected": cov.get("n_expected"),
+            "n_produced": cov.get("n_produced"), "missing": cov.get("missing")}
+
+
+def _flush_review_ledger() -> None:
+    """ISA-0713 (P10r): bind this CLI process's producer marks to the open review receipt and flush. Never raises."""
+    try:
+        import framework_integrity as _fi_rv
+        try:
+            import task_authority as _ta_rv
+            _rc = _ta_rv.read_ledger(HERE)
+        except Exception as exc:                                        # noqa: BLE001 - UNBOUND, named, never raised
+            _rc = None
+            print("EXECUTION_LEDGER receipts unreadable - %s: %s" % (type(exc).__name__, exc))
+        r = _fi_rv.flush_review_process(receipts=_rc)
+        print("EXECUTION_LEDGER %s %s - %s" % (r.get("state"), r.get("binding") or "", r.get("why") or ""))
+    except Exception as exc:                                            # noqa: BLE001
+        print("EXECUTION_LEDGER FLUSH_FAILED - %s: %s" % (type(exc).__name__, exc))
 
 
 def main(argv=None):
@@ -1097,6 +1723,41 @@ def main(argv=None):
         except ValueError as exc:
             print("REFUSED: %s" % exc)
             return 1
+        _flush_review_ledger()                                          # ISA-0713 (P10r)
+        return 0
+    if "--add-exception" in argv:
+        # ISA-0996: python3 issuer_freshness.py --add-exception <exception.json> --month <mmm_yyyy>
+        src = argv[argv.index("--add-exception") + 1]
+        if not m:
+            print("issuer_freshness --add-exception needs --month <mmm_yyyy>")
+            return 2
+        with open(src, encoding="utf-8") as fh:
+            rv = json.load(fh)
+        try:
+            print(json.dumps(add_exception(m, rv), indent=2, default=str))
+        except ValueError as exc:
+            print("REFUSED: %s" % exc)
+            return 1
+        return 0
+    if "--completeness" in argv:
+        # ISA-0996: python3 issuer_freshness.py --completeness --month <mmm_yyyy>
+        v = review_completeness(m, write_history=True) if m else {"state": "UNREADABLE", "ok": False, "why": "--month needed"}
+        print(json.dumps(v, indent=2, default=str))
+        return 0 if v.get("ok") else 1
+    if "--write-reviews" in argv:
+        # ISA-0713 (P10r): python3 issuer_freshness.py --write-reviews <reviews.json> --month <mmm_yyyy>  (Step 5.0)
+        src = argv[argv.index("--write-reviews") + 1]
+        if not m:
+            print("issuer_freshness --write-reviews needs --month <mmm_yyyy>")
+            return 2
+        with open(src, encoding="utf-8") as fh:
+            rv = json.load(fh)
+        try:
+            print(json.dumps(write_reviews(m, rv), indent=2, default=str))
+        except ValueError as exc:
+            print("REFUSED: %s" % exc)
+            return 1
+        _flush_review_ledger()
         return 0
     if "--next-review" in argv:
         route = "held"

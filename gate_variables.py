@@ -85,27 +85,31 @@ COLS = [
     "row_provenance",
 ]
 
-# Plausible domain per numeric variable: (lo, hi, unit). A value outside its range is a WRITE
-# FAILURE, not a warning — this is the assertion the build order requires. Ranges are wide on
-# purpose: they catch a units/semantics error (a gap stored as a level, a percent stored as a
-# fraction, a market cap in the wrong currency scale), not an unusual company.
+# HARD DOMAINS (ISA-0640, P10ae 09-Dec-2026): a value outside these is a UNIT error by construction - a count outside
+# 0-10, a declared threshold outside its fraction domain, a 0-100 score, a negative market cap, a gross margin above
+# 105% of revenue (a percent stored as a fraction). Everything a GENUINE company can produce is NOT bounded here:
+# the old absolute margin/CAGR bounds fired on pre-revenue biotech op margins (-300), revenue CAGR from a tiny base
+# (AUR 10.3, FRVO 3374) and MSTR-class op margins > 1 - 219 retained warns, none a unit error. revenue_latest is
+# DROPPED from range checks: it is in reporting currency (SKHY KRW, VFS VND) and no FX bound exists (the corrective
+# action's 'or dropped'). Unit errors in margins / CAGRs / capex are caught by UNIT_SIGNATURE below instead.
 RANGES = {
     "mkt_cap":        (0.0, 1e14, "USD absolute"),
-    "revenue_latest": (-1e13, 1e13, "reporting currency absolute"),
-    "gross_margin":   (-20.0, 1.0, "fraction of revenue"),
-    "rev_cagr_3yr":   (-1.0, 10.0, "fraction, e.g. 0.12 = 12%"),
-    "rev_cagr_5yr":   (-1.0, 10.0, "fraction"),
-    "op_margin":      (-50.0, 1.0, "fraction of revenue"),
+    "gross_margin":   (-1e12, 1.05, "fraction of revenue (upper bound only: >105% is a percent stored as a fraction)"),
     "fcf_pos_years":  (0, 10, "count of years"),
     "fcf_avail_years": (0, 10, "count of years"),
-    "capex_intensity": (0.0, 10.0, "fraction of revenue"),
     "gm_threshold":   (0.0, 1.0, "fraction"),
     "rev_cagr_threshold": (-1.0, 1.0, "fraction"),
     "source_score":   (0.0, 100.0, "points"),
 }
 
-# Upper bound is exclusive-of-nonsense rather than exclusive-of-reality: a gross margin of
-# exactly 1.0 is a zero-COGS business and legal; 1.05 means someone stored a percentage.
+# UNIT SIGNATURE (ISA-0640): a margin / CAGR / capex level whose ratio to the SAME name's own previous capture is a
+# power of ten (x100, x1000, or 1/100, 1/1000, within +/- UNIT_RATIO_TOL) is a units slip (a percent stored as a
+# fraction, or the reverse), not an unusual business. Values with |level| < UNIT_MIN_ABS on either side are not compared
+# (a ratio of two near-zeros is noise). No prior capture -> no check (an unusual first sighting is not an error).
+UNIT_SIGNATURE_VARS = ("gross_margin", "op_margin", "rev_cagr_3yr", "rev_cagr_5yr", "capex_intensity")
+UNIT_RATIOS = (100.0, 1000.0)
+UNIT_RATIO_TOL = 0.15
+UNIT_MIN_ABS = 0.005
 
 
 class GateVariableRangeError(ValueError):
@@ -124,24 +128,80 @@ def _num(v):
         return None
 
 
-def assert_ranges(records, strict=True):
-    """Check every numeric field of every record against RANGES.
+def _unit_signature(v, prior):
+    """The power-of-ten ratio of v to its own prior capture (100, 1000, 0.01, 0.001) or None."""
+    if v is None or prior is None or abs(v) < UNIT_MIN_ABS or abs(prior) < UNIT_MIN_ABS:
+        return None
+    r = abs(v / prior)
+    for k in UNIT_RATIOS:
+        for target in (k, 1.0 / k):
+            if abs(r - target) <= UNIT_RATIO_TOL * target:
+                return target
+    return None
 
-    Returns a list of violation strings. With strict=True (the default, and what the writer
-    uses) the first violation raises GateVariableRangeError so nothing reaches disk.
-    """
-    viol = []
-    for rec in records:
+
+def _violations(records, prior=None):
+    """[(index, col, message)] - hard-domain breaches and unit-signature breaches against `prior`
+    ({ticker: {col: level}}, the name's latest capture BEFORE this run)."""
+    out = []
+    for i, rec in enumerate(records):
         for col, (lo, hi, unit) in RANGES.items():
             v = _num(rec.get(col))
             if v is None:
                 continue
             if not (lo <= v <= hi):
-                viol.append(
+                out.append((i, col,
                     f"{rec.get('ticker')}/{rec.get('group')}/{rec.get('run_date')}: "
                     f"{col}={v!r} outside plausible range [{lo}, {hi}] ({unit}). "
                     f"If this is a distance-below-threshold, it is in the wrong column — "
-                    f"gate_variables stores LEVELS ONLY.")
+                    f"gate_variables stores LEVELS ONLY."))
+        pr = (prior or {}).get(rec.get("ticker")) or {}
+        for col in UNIT_SIGNATURE_VARS:
+            v, p = _num(rec.get(col)), _num(pr.get(col))
+            k = _unit_signature(v, p)
+            if k is not None:
+                lo, hi = sorted((p * k * (1 - UNIT_RATIO_TOL), p * k * (1 + UNIT_RATIO_TOL)))
+                out.append((i, col,
+                    f"{rec.get('ticker')}/{rec.get('group')}/{rec.get('run_date')}: "
+                    f"{col}={v!r} outside plausible range [{lo}, {hi}] (unit signature: x{k:g} of the name's own "
+                    f"prior capture {p!r} - a percent/fraction slip, not a business)."))
+    return out
+
+
+def prior_levels(records, store=None):
+    """ISA-0640: {ticker: {col: level}} - each name's latest captured UNIT_SIGNATURE_VARS levels from a run BEFORE this
+    one (any group). An unreadable or absent store -> {} (no unit-signature check; hard domains still apply)."""
+    import pandas as pd
+    store = store or STORE
+    tick = {r.get("ticker") for r in records if r.get("ticker")}
+    rd = next((str(r.get("run_date")) for r in records if r.get("run_date")), None)
+    if not tick or not os.path.exists(store):
+        return {}
+    try:
+        d = pd.read_csv(store, low_memory=False, usecols=["run_date", "ticker"] + list(UNIT_SIGNATURE_VARS))
+    except Exception:                                                   # noqa: BLE001
+        return {}
+    d = d[d["ticker"].isin(tick)]
+    if rd:
+        d = d[d["run_date"].astype(str) < rd]
+    out = {}
+    for t, g in d.sort_values("run_date").groupby("ticker"):
+        row = {}
+        for c in UNIT_SIGNATURE_VARS:
+            s = g[c].dropna()
+            if len(s):
+                row[c] = float(s.iloc[-1])
+        out[t] = row
+    return out
+
+
+def assert_ranges(records, strict=True, prior=None):
+    """Check every numeric field of every record against RANGES and the UNIT_SIGNATURE (vs `prior`).
+
+    Returns a list of violation strings. With strict=True the first violation raises GateVariableRangeError
+    (diagnostic callers). The WRITER no longer uses strict: log_gate_variables refuses the offending CELL and
+    writes the row (ISA-1065 - a raise dropped the whole screener batch)."""
+    viol = [m for _, _, m in _violations(records, prior)]
     # ── ISA-0130. Capture is a property of PRODUCING the artefact, not a prose step (R4.11).
     # Before this, the warn was raised and the breaching VALUE was thrown away, so "act only if
     # the frequency rises" was a rule nothing could evaluate and SKHY (ISA-0341) became
@@ -163,13 +223,23 @@ def assert_ranges(records, strict=True):
     return viol
 
 
-def log_gate_variables(records, group=None, run_date=None, store=None, strict=True):
+def log_gate_variables(records, group=None, run_date=None, store=None, strict=False):
     """Append/merge gate-variable rows. Idempotent, field-wise, on (run_date, group, ticker).
 
     `records` is an iterable of dicts. group/run_date, when given, are stamped onto every
     record (a record may still carry its own). Returns (rows_in, store_total).
+
+    ISA-1065 (P10ae 09-Dec-2026): a hard-domain or unit-signature breach REFUSES THE CELL - the value is not written
+    (null) and measure_notes records 'UNIT_REFUSED:<col>=<value>'; every other cell and row lands. The breach is
+    still retained verbatim by plausibility_watch. strict=True keeps the old whole-call raise for diagnostic callers
+    only; the screener path (emit_gate_variables) never sets it.
     """
     import pandas as pd
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('gate_variables', 'log_gate_variables')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks capture
+        pass
     store = store or STORE
     rows = []
     for r in records:
@@ -185,7 +255,13 @@ def log_gate_variables(records, group=None, run_date=None, store=None, strict=Tr
             rec["measured_unconditionally"] = False
         rows.append(rec)
 
-    assert_ranges(rows, strict=strict)          # ← nothing is written if a level looks like a gap
+    _prior = prior_levels(rows, store)
+    assert_ranges(rows, strict=strict, prior=_prior)     # retains every breach (plausibility_watch); raises only if strict
+    for _i, _col, _msg in _violations(rows, _prior):     # ISA-1065: refuse the CELL, never the batch
+        _v = rows[_i].get(_col)
+        rows[_i][_col] = None
+        _note = "UNIT_REFUSED:%s=%r" % (_col, _v)
+        rows[_i]["measure_notes"] = ("%s; %s" % (rows[_i]["measure_notes"], _note)) if rows[_i].get("measure_notes") else _note
 
     for rec in rows:
         if not rec.get("row_provenance"):
@@ -532,24 +608,41 @@ def _selftest():
         ok("U-GV4 real update overwrites its own cell",
            float(back.loc["AAA", "gross_margin"]) == 0.66)
 
-        # THE 01-Aug MISLABEL: a gap stored where a level belongs must fail the WRITE.
+        # THE 01-Aug MISLABEL: a gap/percent stored where a level belongs never reaches disk - ISA-1065: the CELL is
+        # refused (null + UNIT_REFUSED note), the row and the rest of the batch land.
+        log_gate_variables([{"ticker": "CCC", "gross_margin": 47.0, "op_margin": 0.1},
+                            {"ticker": "CC2", "gross_margin": 0.4}],
+                           group="NASDAQ", run_date="2026-08-07", store=st)
+        _b5 = pd.read_csv(st).set_index("ticker")
+        ok("U-GV5 out-of-range level refused (gap-as-level guard): the value is NOT on disk",
+           pd.isna(_b5.loc["CCC", "gross_margin"]) and "UNIT_REFUSED:gross_margin=47.0" in str(_b5.loc["CCC", "measure_notes"]))
+        ok("U-GV5b ⚑ MUST-FIRE ISA-1065: the breaching row's other cells and the rest of the batch land",
+           float(_b5.loc["CCC", "op_margin"]) == 0.1 and float(_b5.loc["CC2", "gross_margin"]) == 0.4 and len(_b5) == 4)
         raised = False
         try:
-            log_gate_variables([{"ticker": "CCC", "gross_margin": 47.0}],
-                               group="NASDAQ", run_date="2026-08-07", store=st)
+            assert_ranges([{"ticker": "CCC", "gross_margin": 47.0}], strict=True)
         except GateVariableRangeError:
             raised = True
-        ok("U-GV5 out-of-range level refused (gap-as-level guard)", raised)
-        ok("U-GV5b nothing partial reached disk", len(pd.read_csv(st)) == 2)
+        ok("U-GV5c strict diagnostic callers still get the raise", raised)
 
-        # Percent-vs-fraction slip is the same class and must also fail.
-        raised2 = False
-        try:
-            log_gate_variables([{"ticker": "DDD", "rev_cagr_3yr": 1400.0}],
-                               group="NASDAQ", run_date="2026-08-07", store=st)
-        except GateVariableRangeError:
-            raised2 = True
-        ok("U-GV6 percent-stored-as-fraction refused", raised2)
+        # Percent-vs-fraction slip (ISA-0640 unit signature): x100 of the name's OWN prior capture is refused.
+        log_gate_variables([{"ticker": "DDD", "rev_cagr_3yr": 0.14, "op_margin": -0.30}],
+                           group="NASDAQ", run_date="2026-08-07", store=st)
+        log_gate_variables([{"ticker": "DDD", "rev_cagr_3yr": 14.0, "op_margin": -0.31}],
+                           group="NASDAQ", run_date="2026-08-14", store=st)
+        _b6 = pd.read_csv(st)
+        _d6 = _b6[(_b6.ticker == "DDD") & (_b6.run_date == "2026-08-14")].iloc[0]
+        ok("U-GV6 ⚑ MUST-FIRE ISA-0640: percent-stored-as-fraction (x100 of own prior) refused, the row kept",
+           pd.isna(_d6["rev_cagr_3yr"]) and abs(float(_d6["op_margin"]) + 0.31) < 1e-9
+           and "UNIT_REFUSED:rev_cagr_3yr=14.0" in str(_d6["measure_notes"]))
+        _g = [{"ticker": t, "op_margin": om, "rev_cagr_3yr": rc, "revenue_latest": rv}
+              for t, om, rc, rv in (("FRVO", -353.67, 3374.34, 1.2e6), ("MSTR", 47.17, 0.02, 4.6e8),
+                                    ("SKHY", -0.2, 0.3, 9.71e13), ("AUR", -300.33, 10.33, 1.0e6))]
+        ok("U-GV6b NEGATIVE CONTROL ISA-0640: FRVO/MSTR/SKHY/AUR genuine extremes (no prior) raise no violation",
+           assert_ranges(_g, strict=False, prior={}) == [])
+        ok("U-GV6c NEGATIVE CONTROL ISA-0640: a x3 move against the prior is a business, not a unit slip",
+           assert_ranges([{"ticker": "DDD", "rev_cagr_3yr": 0.42}], strict=False,
+                         prior={"DDD": {"rev_cagr_3yr": 0.14}}) == [])
 
         # Legal extremes survive: a pre-revenue biotech's deeply negative GM is real.
         try:

@@ -283,6 +283,7 @@ STATUTORY_PURCHASE_LEVY = {
     ".MC": (0.002, "Spanish FTT 0.2% on purchases of Spanish large-cap shares (Ley 5/2020)"),
     "": (0.0, "US listings: no purchase transaction tax"),
 }
+FX_CORROBORATION_TOL = 0.0005   # ISA-0810: |measured median - home first tier| beyond this is DISAGREES (reported, never a second cost)
 NO_LEVY_SUFFIXES = (".BR", ".SW", ".ST", ".CO", ".OL", ".HE", ".DE", ".AS", ".WA", ".VI")
 
 
@@ -314,18 +315,52 @@ def cost_model(ledger: dict, currency_of=None) -> dict:
                             "UNMEASURED (R4.1)")
     fx_obs.sort()
     fx_med = fx_obs[len(fx_obs) // 2]
+    # ⚑ ISA-0810 (P10u R6, Raj 07-Dec-2026): ONE cost home. The dealing FX charge is TIERED by deal value and lives in
+    #   extract_cash_statement (DEALING_FX_TIERS / dealing_fx_gbp); the engine used to price every deal at the flat
+    #   measured median - a second home that disagrees with the tiers above GBP 10,000. The median is now the
+    #   corroborator of the home's first tier (every observed buy is sub-GBP 10k), never a cost.
+    try:
+        import extract_cash_statement as _ecs810
+        _tiers810 = [list(t) for t in _ecs810.DEALING_FX_TIERS]
+        _first810 = float(_ecs810.DEALING_FX_TIERS[0][1])
+        _src810 = str(getattr(_ecs810, "DEALING_FX_SOURCE", ""))[:160]
+    except Exception as exc:                                            # noqa: BLE001
+        raise EngineRefused("the dealing FX cost home extract_cash_statement.DEALING_FX_TIERS is unreadable (%s: %s) - "
+                            "dealing costs UNMEASURED (R4.1, ISA-0810)" % (type(exc).__name__, exc))
+    _agree810 = abs(fx_med - _first810) <= FX_CORROBORATION_TOL
     return {"commission_gbp": round(commission, 2),
             "commission_basis": "transaction_ledger.json minimum stock BUY cost_gbp over %d rows" % len(buys),
-            "fx_dealing_fraction": round(fx_med, 5),
-            "fx_dealing_basis": ("MEASURED: median (cost - commission)/consideration over %d non-GBP "
-                                 "stock buys (range %.4f-%.4f); ISA-0810 - the 0.5%% "
-                                 "FX_RATE_FRACTION is the income-conversion rate, not dealing"
-                                 % (len(fx_obs), fx_obs[0], fx_obs[-1])),
+            "fx_dealing_fraction": round(_first810, 5),
+            "fx_dealing_home": "extract_cash_statement.dealing_fx_gbp",
+            "fx_dealing_tiers": _tiers810,
+            "fx_dealing_basis": ("HOME: extract_cash_statement.DEALING_FX_TIERS first tier %.4f (%s); order/sale pricing "
+                                 "charge the TIERED fee on the actual consideration; the per-pound fraction in "
+                                 "position_wealth/frontier is exact for a deal <= GBP 10,000 and conservative above it "
+                                 "(ISA-0810)" % (_first810, _src810)),
+            "fx_dealing_measured_median": round(fx_med, 5),
+            "fx_dealing_corroboration": {"state": "AGREES" if _agree810 else "DISAGREES", "tolerance": FX_CORROBORATION_TOL,
+                                         "n_observations": len(fx_obs), "range": [round(fx_obs[0], 5), round(fx_obs[-1], 5)],
+                                         "why": ("median (cost - commission)/consideration over %d non-GBP stock buys vs the "
+                                                 "home's first tier%s" % (len(fx_obs), "" if _agree810 else
+                                                 " - DISAGREES: the broker schedule may have changed; the home stays the "
+                                                 "cost until Raj re-declares it (R4.4)"))},
             "fx_observations_excluded_currency_unestablished_or_gbp": sorted(set(excluded)),
             "levy_table": {k: {"fraction": v[0], "source": v[1]} for k, v in STATUTORY_PURCHASE_LEVY.items()},
             "exit_convention": ("hypothetical liquidation at the 12-month horizon: commission + dealing "
                                 "FX on non-GBP proceeds; no purchase levy on a sale. Applied to every "
                                 "alternative identically (s4.1)")}
+
+
+def dealing_fx_cost_gbp(consideration_gbp: float, fx_frac: float, costs: dict) -> float:
+    """ISA-0810 (P10u R6): the dealing FX charge on ONE order. A receipt that names the home
+    (fx_dealing_home == extract_cash_statement.dealing_fx_gbp) is charged the TIERED fee on the actual consideration;
+    a legacy receipt/fixture without it keeps consideration x fraction (byte-identical). GBP orders: 0."""
+    if not fx_frac:
+        return 0.0
+    if (costs or {}).get("fx_dealing_home") == "extract_cash_statement.dealing_fx_gbp":
+        import extract_cash_statement as _ecs
+        return float(_ecs.dealing_fx_gbp(max(float(consideration_gbp), 0.0)))
+    return float(consideration_gbp) * float(fx_frac)
 
 
 def _suffix(ticker: str) -> str:
@@ -427,6 +462,47 @@ def plausibility_triggers(hv: Optional[dict], pit: Optional[dict]) -> List[dict]
                         "analysts_fy0": _num((est.get("0y") or {}).get("numberOfAnalysts")),
                         "analysts_fy1": _num((est.get("+1y") or {}).get("numberOfAnalysts"))})
     return out
+
+
+def guidance_case(ticker: str, hv: Optional[dict], pit: Optional[dict], as_of: str, hurdle_pct: float,
+                  ident: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
+    """ISA-0930 B5 -> (case used for ER12, guidance summary or None). The month's issuer review for the name carries
+    `disclosures[]`; the engine RE-RUNS the extraction gates itself (issuer_freshness.gate_disclosures - a stored
+    verdict is never trusted) and applies horizon_value.guided_overlay. The stored mechanical case is never mutated;
+    the summary records BEFORE (mechanical) and AFTER (guided). A GUIDANCE_CHANGE event with no guidance row
+    (G6) forces REVIEW_REQUIRED. No review / no disclosures -> the mechanical case, unchanged. Never raises."""
+    rv = ((ident or {}).get("issuer_reviews") or {}).get(str(ticker).upper())
+    if not hv or not rv:
+        return hv, None
+    rows = rv.get("disclosures") or []
+    events = rv.get("events") or []
+    summ = {"review_id": rv.get("review_id"), "authority": "ISA-0930 issuer_freshness.gate_disclosures + "
+            "horizon_value.guided_overlay (HV-1.4), re-gated at decision time", "rows": []}
+    try:
+        import horizon_value as _hv930
+        import issuer_freshness as _if930
+        comp = _if930.disclosure_completeness(events, rows)
+        if not rows and comp.get("state") != "INCOMPLETE":
+            return hv, None
+        gated = (_if930.gate_disclosures(rows, rec=pit, as_of=as_of, events=events) if pit
+                 else [dict(r, gates={}, verdict="INADMISSIBLE:G0_NO_PIT_RECORD") for r in rows])
+        ov = _hv930.guided_overlay(hv, gated, pit=pit, hurdle_pct=hurdle_pct)
+    except Exception as exc:                                            # noqa: BLE001
+        return hv, dict(summ, state="OVERLAY_FAILED", why="%s: %s" % (type(exc).__name__, exc))
+    case = ov.get("case") or hv
+    summ.update(state=ov.get("state"), why=ov.get("why"), before_pct=ov.get("before_pct"), after_pct=ov.get("after_pct"),
+                rows_admitted=ov.get("rows_admitted"), rows_sensitivity_only=ov.get("rows_sensitivity_only"),
+                segments_guided=ov.get("segments_guided"), triggers_added=ov.get("triggers_added"), completeness=comp,
+                rows=[{k: g.get(k) for k in ("disclosure_id", "kind", "metric", "fiscal_period", "low", "high", "point",
+                                             "unit", "scale", "published_at", "url", "verdict", "gates")} for g in gated])
+    if comp.get("state") == "INCOMPLETE" and case.get("state") in ("VALID_MECHANICAL", "REVIEW_REQUIRED"):
+        case = copy.deepcopy(case)
+        case["triggers"] = list(case.get("triggers") or []) + ["DISCLOSURE_INCOMPLETE:%s" % ",".join(
+            str(x) for x in comp.get("missing_event_ids") or [])]
+        case["state"] = "REVIEW_REQUIRED"
+        if isinstance(case.get("route_record"), dict):
+            case["route_record"] = dict(case["route_record"], review_state="REVIEW_REQUIRED")
+    return case, summ
 
 
 def er12_case(ticker: str, hv: Optional[dict], pit: Optional[dict], as_of: str,
@@ -963,7 +1039,7 @@ def _build_census(inp, pipeline, store, hurdle_pct, as_of, amendments, price_ove
     `switch_only` and continues through every later gate. The LIVE census is always switch_mode=False."""
     _fi_mark("capital_decision_engine", "build_census")
     step9 = inp["step9_pre"]
-    hv_by = {c["ticker"]: c for c in (inp["horizon_value"].get("cases") or []) if c.get("ticker")}
+    hv_by = {c["ticker"]: c for c in decision_cases(inp["horizon_value"]) if c.get("ticker")}
     pit = inp.get("pit_capture") or {}
     wrecs = _watch_records(step9)
     dpr = {r["ticker"]: r for r in (step9.get("deployment_priority_rank") or []) if r.get("ticker")}
@@ -995,11 +1071,14 @@ def _build_census(inp, pipeline, store, hurdle_pct, as_of, amendments, price_ove
         pc = pcands.get(t) or {}
         rec["source_score"] = d.get("source_score") if d else w.get("source_score")
         rec["source_score_role"] = "SCREENING/DIAGNOSTIC ONLY - no capital ordering or tie-break authority (s0.1(3))"
-        rec["er12"] = er12_case(t, hv_by.get(t), pit.get(t), as_of, hurdle_pct, am)
+        _hvg, _gsum = guidance_case(t, hv_by.get(t), pit.get(t), as_of, hurdle_pct, _ht_ident)   # ISA-0930 B5
+        rec["er12"] = er12_case(t, _hvg, pit.get(t), as_of, hurdle_pct, am)
+        if _gsum is not None:
+            rec["er12"]["guidance"] = _gsum
         if am:
             # B09-R03 (P-C): the receipt records what each case CHANGED - the mechanical (un-amended) values
             # BEFORE and the amended values AFTER, recomputed in this same full engine run.
-            _mech = er12_case(t, hv_by.get(t), pit.get(t), as_of, hurdle_pct, {})
+            _mech = er12_case(t, _hvg, pit.get(t), as_of, hurdle_pct, {})
             _kk = ("state", "route", "central_local", "bear_local", "hurdle_pass")
             rec["er12"]["amendment_effects"] = {
                 "before": {k: _mech.get(k) for k in _kk} | {"variants_local": _mech.get("variants_local")},
@@ -2309,9 +2388,17 @@ AMENDMENT_REQUIRED = ("amendment_id", "case_id", "security_id", "field_path", "p
 CONSENSUS_ONLY_SOURCES = ("yahoo", "yfinance", "consensus", "analyst consensus")
 
 
+def decision_cases(hv_doc) -> list:
+    """ISA-1068 (P10ah R18): the ONLY reader of horizon_value cases in the engine. The capture-only A2_NEAR_MISS cases
+    live under their own key (never read here) and a case typed population_kind A2_NEAR_MISS is excluded even if it
+    were ever written into `cases` (defence in depth): a near-miss name can never enter the universe through HV."""
+    return [c for c in ((hv_doc or {}).get("cases") or [])
+            if isinstance(c, dict) and c.get("population_kind") != "A2_NEAR_MISS"]
+
+
 def security_input_hash(t: str, inp: dict) -> str:
     """The base a case amendment is written against: HV case + PIT row + step9 flag fields."""
-    hv = next((c for c in (inp["horizon_value"].get("cases") or []) if c.get("ticker") == t), None)
+    hv = next((c for c in decision_cases(inp["horizon_value"]) if c.get("ticker") == t), None)
     w = _watch_records(inp["step9_pre"]).get(t) or {}
     pit = (inp.get("pit_capture") or {}).get(t) or {}
     return _sha({"hv": hv, "pit": pit.get("fingerprint") or pit.get("table_fingerprints"),
@@ -3482,10 +3569,11 @@ def order_pricing(act: dict, ticker: str, price_major: float, quote_currency: st
                    "commission" % (unit_all_in + comm, float(act.get("gbp") or 0)))
         return out
     consid = units * px_gbp
-    out.update(consideration_gbp=round(consid, 2), fx_cost_gbp=round(consid * float(fx_frac), 2),
-               levy_gbp=round(consid * levy, 2), est_total_gbp=round(consid * (1.0 + float(fx_frac) + levy) + comm, 2),
+    _fxc = dealing_fx_cost_gbp(consid, float(fx_frac), costs)          # ISA-0810: tiered on the actual consideration
+    out.update(consideration_gbp=round(consid, 2), fx_cost_gbp=round(_fxc, 2),
+               levy_gbp=round(consid * levy, 2), est_total_gbp=round(consid * (1.0 + levy) + _fxc + comm, 2),
                why="%d whole units at GBP %.4f + dealing FX %.2f%% + levy %.2f%% + GBP %.2f commission, each charged once"
-                   % (units, px_gbp, 100 * float(fx_frac), 100 * levy, comm))
+                   % (units, px_gbp, (100 * _fxc / consid) if consid else 0.0, 100 * levy, comm))
     return out
 
 
@@ -3533,7 +3621,8 @@ def sale_pricing(act: dict, price_major: float, quote_currency: str, fx_quote_pe
         return out
     consid = units * px_gbp
     out.update(fx_quote_per_gbp=fx, price_gbp=round(px_gbp, 6), units=units, held_quantity=held_q,
-               consideration_gbp=round(consid, 2), est_proceeds_gbp=round(consid * (1.0 - fx_frac) - comm, 2),
+               consideration_gbp=round(consid, 2),
+               est_proceeds_gbp=round(consid - dealing_fx_cost_gbp(consid, fx_frac, costs) - comm, 2),   # ISA-0810 tiered
                why="%s units at GBP %.4f less dealing FX %.2f%% and GBP %.2f commission" % (units, px_gbp, 100 * fx_frac, comm))
     return out
 
@@ -4607,6 +4696,15 @@ def _selftest(verbose: bool = True) -> int:
              "route_record": {"review_state": "VALID_MECHANICAL"}, "fx_sensitivity": {}}
     pit_fx = {"eps_estimate": {"+1y": {"avg": 12.0, "low": 11.0, "high": 13.0}}}
     er = er12_case("FX", hv_fx, pit_fx, "2026-10-03", 15.7)
+    _g0, _s0 = guidance_case("FX", hv_fx, pit_fx, "2026-10-03", 15.7, {"issuer_reviews": {}})
+    ok("ISA-0930 NEGATIVE CONTROL: no issuer review -> the mechanical case object, no guidance summary",
+       _g0 is hv_fx and _s0 is None)
+    _g1, _s1 = guidance_case("FX", hv_fx, pit_fx, "2026-10-03", 15.7, {"issuer_reviews": {"FX": {
+        "review_id": "IR-T", "events": [{"event_id": "E1", "event_type": "GUIDANCE_CHANGE"}], "disclosures": []}}})
+    ok("ISA-0930 MUST-FIRE (G6): GUIDANCE_CHANGE event with no guidance row -> REVIEW_REQUIRED, engine refuses the central",
+       _g1["state"] == "REVIEW_REQUIRED" and _s1["completeness"]["state"] == "INCOMPLETE"
+       and er12_case("FX", _g1, pit_fx, "2026-10-03", 15.7)["state"] == "REVIEW_REQUIRED"
+       and hv_fx["state"] == "VALID_MECHANICAL", (_g1.get("state"), _s1))
     ok("T09 production bridge identity reproduces 22% (EPS progression x multiple + D/P0)",
        abs((er["bridge"]["identity_check"] or 0) - 0.22) < 1e-9 and er["state"] == "VALID", er.get("bridge"))
     c2 = {"commission_gbp": 2.0, "fx_fraction": 0.0, "levy_fraction": 0.0}
@@ -4839,6 +4937,12 @@ def _selftest(verbose: bool = True) -> int:
         os.remove(os.path.join(_t832, INPUT_FILES["portfolio"].format(m="zzz_2099")))
         os.remove(os.path.join(_t832, ARCHIVE_REL, INPUT_FILES["portfolio"].format(m="zzz_2099")))
         _st838 = real_month_state("zzz_2099", _t832)
+        _hv68 = {"cases": [{"ticker": "DEC"}, {"ticker": "LEAK", "population_kind": "A2_NEAR_MISS"}],
+                 "a2_near_miss_cases": [{"ticker": "NMA", "population_kind": "A2_NEAR_MISS"}]}
+        ok("ISA-1068 MUST-FIRE: no A2_NEAR_MISS case reaches the engine - neither the separated key nor a typed case "
+           "inside `cases`", [c["ticker"] for c in decision_cases(_hv68)] == ["DEC"], decision_cases(_hv68))
+        ok("ISA-1068 NEGATIVE CONTROL: an untyped decision case is kept; an absent document is no cases, never a raise",
+           decision_cases({"cases": [{"ticker": "DEC"}]}) == [{"ticker": "DEC"}] and decision_cases(None) == [])
         ok("ISA-0838 MUST-FIRE: horizon_value present but portfolio unseen is PARTIAL naming the gap - the state the "
            "archive-less census copy produced, which the selftest used to SKIP as green",
            _st838["state"] == "PARTIAL" and _st838["missing"] == ["portfolio"], _st838)
@@ -5027,6 +5131,28 @@ def _selftest(verbose: bool = True) -> int:
        _g756b.get("verdict") != "REFUSED_STALE_INPUT", _g756b)
     ok("ISA-0756 NEGATIVE CONTROL: no clock -> no freshness verdict (legacy callers unchanged)",
        risk_gate(_st756, _pf756, "X").get("verdict") != "REFUSED_STALE_INPUT")
+    # ── ISA-0810 (P10u R6): ONE dealing-FX cost home (tiered), the measured median only corroborates ─────────
+    _led810 = {"entries": [{"asset_class": "stock", "type": "buy", "ticker": "MU", "cost_gbp": 20.0, "amount_gbp": 2005.0},
+                           {"asset_class": "stock", "type": "buy", "ticker": "AV", "cost_gbp": 35.0, "amount_gbp": 4035.0},
+                           {"asset_class": "stock", "type": "buy", "ticker": "UK.L", "cost_gbp": 5.0, "amount_gbp": 1005.0}]}
+    _cm810 = cost_model(_led810, lambda t, d: "GBP" if t.endswith(".L") else "USD")
+    ok("ISA-0810 MUST-FIRE: the engine fraction is the home's first tier and names the home; the 0.75% median AGREES",
+       _cm810["fx_dealing_fraction"] == 0.0075 and _cm810["fx_dealing_home"] == "extract_cash_statement.dealing_fx_gbp"
+       and _cm810["fx_dealing_corroboration"]["state"] == "AGREES", _cm810)
+    _led810b = {"entries": [dict(e, cost_gbp=e["cost_gbp"] + (10.0 if e["ticker"] != "UK.L" else 0.0)) for e in _led810["entries"]]}
+    _cm810b = cost_model(_led810b, lambda t, d: "GBP" if t.endswith(".L") else "USD")
+    ok("ISA-0810 NEGATIVE CONTROL: a median that no longer matches the schedule is DISAGREES - reported, the home stays the cost",
+       _cm810b["fx_dealing_corroboration"]["state"] == "DISAGREES" and _cm810b["fx_dealing_fraction"] == 0.0075, _cm810b)
+    ok("ISA-0810 MUST-FIRE: a GBP 15,000 consideration pays 75 + 25 = GBP 100 tiered, not 112.50 flat",
+       abs(dealing_fx_cost_gbp(15000.0, 0.0075, _cm810) - 100.0) < 0.005)
+    ok("ISA-0810 NEGATIVE CONTROL: under GBP 10,000 the tiered fee equals the first-tier fraction (no change to sub-10k deals)",
+       abs(dealing_fx_cost_gbp(4000.0, 0.0075, _cm810) - 30.0) < 0.005)
+    ok("ISA-0810 NEGATIVE CONTROL: a legacy receipt without the home keeps consideration x fraction (byte-identical)",
+       abs(dealing_fx_cost_gbp(15000.0, 0.0075, {"fx_dealing_fraction": 0.0075}) - 112.5) < 1e-9)
+    _op810 = order_pricing({"gbp": 15200.0}, "MU", 130.0, "USD", 1.30, dict(_cm810, levy_table={"": {"fraction": 0.0}}))
+    ok("ISA-0810 MUST-FIRE: order_pricing charges the tiered fee on the actual consideration and stays within the approval",
+       _op810["state"] == "OK" and abs(_op810["fx_cost_gbp"] - round(75 + 0.005 * (_op810["consideration_gbp"] - 10000), 2)) < 0.02
+       and _op810["est_total_gbp"] <= 15200.0 + 1e-6, _op810)
     # ── ISA-0465 / B08-R04/R05: caps on the post-trade book; unknown additions get no headroom ─────────
     _tax465 = {"sector": {"A": {"value": "Tech"}, "B": {"value": "Tech"}, "C": {"value": "Energy"}},
                "theme": {"A": ["ai"], "B": ["ai"], "C": []}, "aliases": {}}

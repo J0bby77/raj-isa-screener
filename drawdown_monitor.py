@@ -339,6 +339,11 @@ def actionable(state):
 def review(state, closes, *, ledger_entries=None, eligible_cash_gbp=None, today=None,
            fund_headroom_gbp=None, headroom_basis=None, overflow=None):
     """ONE review: reconcile fills -> ladder (crossings / episode) -> size proposals. -> (state, fired)."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('drawdown_monitor', 'review')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
     state = _ensure_schema(state)
     reconcile_fills(state, ledger_entries or [], today=today)
     state, fired = update_ladder(state, closes, today=today)
@@ -350,8 +355,10 @@ def review(state, closes, *, ledger_entries=None, eligible_cash_gbp=None, today=
     return state, fired
 
 
-def compute_reserve(cash_gbp, mmf_gbp=0.0, committed_gbp=0.0, buffer_gbp=500.0):
-    """Eligible cash at the review (D11 arithmetic; no longer a saved reserve with authority - B04-R05)."""
+def compute_reserve(cash_gbp, mmf_gbp, committed_gbp, buffer_gbp):
+    """Eligible cash at the review (D11 arithmetic; no longer a saved reserve with authority - B04-R05).
+    ⚑ ISA-1033/ISA-0286 (P10z R11): every argument is REQUIRED - the reserve is the caller's D23
+    (target_weights.stock_sleeve.cash_reserve_gbp); the former literal 500 default was a second home."""
     return round(max(0.0, (cash_gbp or 0.0) + (mmf_gbp or 0.0)
                      - (buffer_gbp or 0.0) - (committed_gbp or 0.0)), 2)
 
@@ -607,7 +614,13 @@ def _selftest():
        m["opportunities"] == [] and m["legacy_tranche_log"] == v1["tranche_log"] and "reserve_gbp" not in m
        and m["legacy_reserve_gbp_v1"]["gbp"] == 17470.94 and m["episode_high"] == 114.36)
     # ── reserve arithmetic (eligible cash) unchanged
-    ok("eligible cash arithmetic", compute_reserve(10778.0, 0.0, 0.0) == 10278.0 and compute_reserve(400.0) == 0.0)
+    ok("eligible cash arithmetic", compute_reserve(10778.0, 0.0, 0.0, 500.0) == 10278.0 and compute_reserve(400.0, 0.0, 0.0, 500.0) == 0.0)
+    try:
+        compute_reserve(1000.0, 0.0, 0.0)
+        _ok_req = False
+    except TypeError:
+        _ok_req = True
+    ok("ISA-1033/0286 NEGATIVE CONTROL: no reserve argument is refused (no literal default)", _ok_req)
     # ── B7 classifier unchanged + honest MA labelling (EV-0120)
     up = [float(x) for x in range(100, 360)]
     r, b = classify_regime(up, 0.0)

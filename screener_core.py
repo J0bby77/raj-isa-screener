@@ -122,6 +122,50 @@ BATCH_PARAMS = {
     "OTHER":     {"chunk": 50, "workers": 6,  "cooldown": 90, "idx_pause": 150},
 }
 
+# ── ISA-1031 (P10ac R14, 08-Dec-2026): ONE reader of the declared momentum blend ─────────────
+# Both momentum paths (band compute_forward_axis + percentile apply_cross_sectional_momentum) read the
+# blend HERE. There is no literal default anywhere: a missing, renamed or malformed key REFUSES (typed),
+# because a silent default scores momentum on an undeclared blend (the old 0.35/0.65 fallback).
+class ScoringConfigError(RuntimeError):
+    """A declared scoring parameter is absent or malformed - the screen refuses rather than score on an undeclared value."""
+
+
+def price_mom_blend(cfg=None) -> dict:
+    """The declared PRICE_MOM_BLEND as {'long', 'short'} floats: non-negative and summing to 1, else ScoringConfigError."""
+    c = _cfg if cfg is None else cfg
+    if not hasattr(c, "PRICE_MOM_BLEND"):
+        raise ScoringConfigError("scoring_config.PRICE_MOM_BLEND is not declared - momentum cannot be scored on an "
+                                 "undeclared blend (ISA-1031)")
+    # ⚑ `_cfg.PRICE_MOM_BLEND` (a Name the score-definition walker reads), never `c.` - the identity must move with the blend
+    b = _cfg.PRICE_MOM_BLEND if cfg is None else c.PRICE_MOM_BLEND
+    try:
+        lo, sh = float(b["long"]), float(b["short"])
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ScoringConfigError("scoring_config.PRICE_MOM_BLEND is malformed (%s: %s) - it needs numeric 'long' and "
+                                 "'short' weights (ISA-1031)" % (type(exc).__name__, exc))
+    if lo < 0 or sh < 0 or abs(lo + sh - 1.0) > 1e-9:
+        raise ScoringConfigError("scoring_config.PRICE_MOM_BLEND %r must be non-negative weights summing to 1 (ISA-1031)" % (b,))
+    return {"long": lo, "short": sh}
+
+
+# ── ISA-0711 (P10ac R14, 08-Dec-2026): the yfinance symbol of a US class share ─────────────────
+# The SSGA / index holdings files carry US class shares DOTTED (BRK.B, BF.B); Yahoo keys them DASHED
+# (BRK-B, BF-B), so both names failed every S&P 500 screen (BF.B 'info fetch failed', BRK.B 'income_stmt
+# empty'). The mapping is applied at the yfinance call ONLY: the canonical ticker - and every store keyed
+# on it (constituents_history, gate_variables, score_panel, watchlist) - is unchanged. Non-US exchange
+# suffixes (.L, .SW, .ST, .MC ...) are never touched: the rule is scoped to the US groups.
+US_CLASS_SHARE_GROUPS = ("SP500", "NASDAQ", "MIDCAP400")
+_US_CLASS_SHARE_RE = re.compile(r"^[A-Z]{1,5}\.[A-Z]$")
+
+
+def yf_symbol(ticker, group=None) -> str:
+    """The symbol yfinance is called with for a canonical screen ticker (ISA-0711)."""
+    t = str(ticker)
+    if group in US_CLASS_SHARE_GROUPS and _US_CLASS_SHARE_RE.match(t):
+        return t.replace(".", "-")
+    return t
+
+
 # ── Gross margin gate thresholds — sector-segmented (Enhancement 2B) ─────────
 # Replaces GATE2_GM_STANDARD and GATE2_GM_NASDAQ. Threshold driven by sector
 # classification (classify_sector_bucket), not by exchange or nasdaq_mode flag.
@@ -947,8 +991,62 @@ def _resolve_stoxx_ticker(isin, country, name=""):
         return None
 
 
-def fetch_stoxx600():
-    """Fetch STOXX Europe 600. Primary: Xtrackers XLSX. Fallback: stoxx.com HTML."""
+def _resolve_stoxx_records(records, cache_path=None, deadline=None, source_sha=None, today=None, resolver=None,
+                           sleep_s=0.15):
+    """ISA-0879 (P10ae R16): resolve DWS STOXX600 records ISIN -> Yahoo ticker, RESUMABLY.
+
+    cache_path: a JSON run-day cache {as_of, source_sha, isin: {ISIN: ticker-or-null}}; it is reused only when as_of is
+    today AND source_sha is the sha256 of the same DWS file (a new holdings file or a new day starts clean - no stale
+    mapping is carried across runs). deadline: a callable returning True when the time budget is spent; the loop stops
+    cleanly, the cache is saved after every resolution, and the caller is told how many ISINs are pending.
+    -> (resolved_rows, n_pending). Without cache_path/deadline this is the old single-shot loop."""
+    import datetime as _dt
+    resolver = resolver or _resolve_stoxx_ticker
+    today = today or _dt.date.today().isoformat()
+    cache = {"as_of": today, "source_sha": source_sha, "isin": {}}
+    if cache_path and os.path.exists(cache_path):
+        try:
+            with open(cache_path, encoding="utf-8") as fh:
+                _c = json.load(fh)
+            if _c.get("as_of") == today and _c.get("source_sha") == source_sha and isinstance(_c.get("isin"), dict):
+                cache = _c
+        except Exception:                                               # noqa: BLE001 - an unreadable cache starts clean
+            pass
+    known = cache["isin"]
+    pending = 0
+    for rec in records:
+        isin = rec["isin"]
+        if isin not in known:
+            if deadline is not None and deadline():
+                pending += 1
+                continue
+            if sleep_s:
+                time.sleep(sleep_s)
+            known[isin] = resolver(isin, rec["country"], rec["name"])
+            if cache_path:
+                _tmp = cache_path + ".tmp"
+                with open(_tmp, "w", encoding="utf-8") as fh:
+                    json.dump(cache, fh)
+                os.replace(_tmp, cache_path)
+    resolved = []
+    for rec in records:
+        ticker = known.get(rec["isin"])
+        if ticker:
+            resolved.append({
+                "ticker": ticker.rstrip("*"),
+                "company": rec["name"],
+                "sector": rec["sector"],
+                "index": "STOXX600",
+                "isin": rec["isin"],
+                "ticker_verified": not ticker.endswith("*"),
+            })
+    return resolved, pending
+
+
+def fetch_stoxx600(cache_path=None, deadline=None):
+    """Fetch STOXX Europe 600. Primary: Xtrackers XLSX. Fallback: stoxx.com HTML.
+    ISA-0879: with cache_path/deadline the ISIN resolution is resumable; an unfinished pass returns the resolved
+    subset with warning 'CONSTITUENTS_PARTIAL:STOXX600:<pending>' (never a count-reconciled list)."""
     log.info("Fetching STOXX Europe 600 constituents...")
     try:
         url = "https://etf.dws.com/etfdata/export/LUX/ENG/excel/product/constituent/LU0328475792/"
@@ -976,21 +1074,13 @@ def fetch_stoxx600():
                 "currency": currency, "exchange_raw": exchange,
                 "sector": sector, "weight": weight,
             })
-        # Resolve tickers
-        resolved = []
-        for rec in records:
-            time.sleep(0.15)
-            ticker = _resolve_stoxx_ticker(rec["isin"], rec["country"], rec["name"])
-            if ticker:
-                resolved.append({
-                    "ticker": ticker.rstrip("*"),
-                    "company": rec["name"],
-                    "sector": rec["sector"],
-                    "index": "STOXX600",
-                    "isin": rec["isin"],
-                    "ticker_verified": not ticker.endswith("*"),
-                })
+        # Resolve tickers (ISA-0879: resumable when a cache/deadline is given)
+        import hashlib as _hl
+        resolved, _pending = _resolve_stoxx_records(records, cache_path=cache_path, deadline=deadline,
+                                                    source_sha=_hl.sha256(r.content).hexdigest())
         df = pd.DataFrame(resolved)
+        if _pending:
+            return df.reset_index(drop=True), "CONSTITUENTS_PARTIAL:STOXX600:%d" % _pending
         rows_df, warn = _assert_count(df, "STOXX600", "XTRACKERS_XLSX")
         return rows_df.reset_index(drop=True), warn
     except Exception as e:
@@ -1247,10 +1337,11 @@ def _load_supplementary(group):
     return pd.DataFrame(clean), None
 
 
-def fetch_constituents(group):
+def fetch_constituents(group, stoxx_cache_path=None, stoxx_deadline=None):
     """
     Dispatch constituent fetch for all indices in a group.
     Returns (combined_df, warnings_list).
+    ISA-0879: stoxx_cache_path / stoxx_deadline make the STOXX600 ISIN resolution resumable (screener_local dump).
 
     WP-A2 (26-Jul-26): after the index fetchers, any names listed for this group in
     supplementary_constituents.json are appended (see _load_supplementary).
@@ -1274,7 +1365,8 @@ def fetch_constituents(group):
         if fn is None:
             log.error(f"No fetcher for index {idx}")
             continue
-        df, warn = fn()
+        df, warn = (fn(cache_path=stoxx_cache_path, deadline=stoxx_deadline)
+                    if (idx == "STOXX600" and (stoxx_cache_path or stoxx_deadline)) else fn())
         if warn:
             warnings.append(warn)
         if df is not None and not df.empty:
@@ -1578,10 +1670,10 @@ def _resilient(fn, sym, tries=4, base=2.0, cap=45.0):
             time.sleep(min(cap, base * (2 ** _attempt)) * (0.5 + _rand.random()))
 
 
-def _fetch_ticker_info(ticker_sym):
+def _fetch_ticker_info(ticker_sym, group=None):
     """Fetch ticker.info for a single ticker. Returns (ticker_sym, info_dict | None, error)."""
     def _pull():
-        info = yf.Ticker(ticker_sym).info or {}
+        info = yf.Ticker(yf_symbol(ticker_sym, group)).info or {}   # ISA-0711
         if not info or len(info) < 5:
             raise RuntimeError("empty_info (throttle?)")
         return info
@@ -1591,10 +1683,10 @@ def _fetch_ticker_info(ticker_sym):
         return ticker_sym, None, str(e)
 
 
-def _fetch_ticker_statements(ticker_sym):
+def _fetch_ticker_statements(ticker_sym, group=None):
     """Fetch annual statements for a single ticker."""
     def _pull():
-        tk = yf.Ticker(ticker_sym)
+        tk = yf.Ticker(yf_symbol(ticker_sym, group))   # ISA-0711
         d = {"income_stmt": tk.income_stmt, "cashflow": tk.cashflow,
              "balance_sheet": tk.balance_sheet}
         if all((v is None or (hasattr(v, "empty") and v.empty)) for v in d.values()):
@@ -1606,7 +1698,7 @@ def _fetch_ticker_statements(ticker_sym):
         return ticker_sym, None, str(e)
 
 
-def _fetch_ticker_scoring_data(ticker_sym, overlay_inputs=False):
+def _fetch_ticker_scoring_data(ticker_sym, overlay_inputs=False, group=None):
     """Phase-3 fetch with throttle-resilient retry (wraps _once; retries on TOTAL failure only,
     so partial-data tolerance in the body is preserved).
 
@@ -1619,7 +1711,7 @@ def _fetch_ticker_scoring_data(ticker_sym, overlay_inputs=False):
     in a comment as much as in code.
     """
     def _pull():
-        sym, data, err = _fetch_ticker_scoring_data_once(ticker_sym, overlay_inputs)
+        sym, data, err = _fetch_ticker_scoring_data_once(ticker_sym, overlay_inputs, group)
         if err or data is None:
             raise RuntimeError(err or "empty_scoring (throttle?)")
         return data
@@ -1629,10 +1721,10 @@ def _fetch_ticker_scoring_data(ticker_sym, overlay_inputs=False):
         return ticker_sym, None, str(e)
 
 
-def _fetch_ticker_scoring_data_once(ticker_sym, overlay_inputs=False):
+def _fetch_ticker_scoring_data_once(ticker_sym, overlay_inputs=False, group=None):
     """Fetch all incremental data needed for Part A/B scoring and optionally overlays."""
     try:
-        tk = yf.Ticker(ticker_sym)
+        tk = yf.Ticker(yf_symbol(ticker_sym, group))   # ISA-0711
         data = {
             "quarterly_income_stmt": tk.quarterly_income_stmt,
             "quarterly_cashflow":    tk.quarterly_cashflow,
@@ -1756,7 +1848,8 @@ def fetch_phase1_info(tickers, group):
     params = BATCH_PARAMS.get(group, BATCH_PARAMS["OTHER"])
     log.info(f"Phase 1: fetching info for {len(tickers)} tickers...")
     return _run_batch(tickers, _fetch_ticker_info,
-                      params["chunk"], params["workers"], params["cooldown"])
+                      params["chunk"], params["workers"], params["cooldown"],
+                      fn_kwargs={"group": group})   # ISA-0711
 
 
 def fetch_phase2_statements(tickers, group):
@@ -1764,7 +1857,8 @@ def fetch_phase2_statements(tickers, group):
     params = BATCH_PARAMS.get(group, BATCH_PARAMS["OTHER"])
     log.info(f"Phase 2: fetching statements for {len(tickers)} tickers...")
     return _run_batch(tickers, _fetch_ticker_statements,
-                      params["chunk"], params["workers"], params["cooldown"])
+                      params["chunk"], params["workers"], params["cooldown"],
+                      fn_kwargs={"group": group})   # ISA-0711
 
 
 def fetch_phase3_scoring(tickers, group, overlay_inputs_for=None, high_score_tickers="__unset__"):
@@ -1798,13 +1892,13 @@ def fetch_phase3_scoring(tickers, group, overlay_inputs_for=None, high_score_tic
     if shallow:
         r, e = _run_batch(shallow, _fetch_ticker_scoring_data,
                           params["chunk"], params["workers"], params["cooldown"],
-                          fn_kwargs={"overlay_inputs": False})
+                          fn_kwargs={"overlay_inputs": False, "group": group})
         results.update(r); errors.update(e)
 
     if deep_l:
         r, e = _run_batch(deep_l, _fetch_ticker_scoring_data,
                           params["chunk"], params["workers"], params["cooldown"],
-                          fn_kwargs={"overlay_inputs": True})
+                          fn_kwargs={"overlay_inputs": True, "group": group})
         results.update(r); errors.update(e)
 
     return results, errors
@@ -4430,9 +4524,9 @@ def compute_forward_axis(scored, info, quarterly_income_stmt, history=None):
     bw = getattr(_cfg, "FORWARD_AXIS_BUCKET_WEIGHTS", {"estimates": 1/3, "margin": 1/3, "price": 1/3})
     # WP-M price bucket: BLEND of the long (12-1m) and short (1m) horizons, per PRICE_MOM_BLEND.
     # Impute 0 only when BOTH are unmeasurable (penalise, do NOT exclude the stock).
-    _bl = getattr(_cfg, "PRICE_MOM_BLEND", {"long": 0.35, "short": 0.65})
+    _bl = price_mom_blend()   # ISA-1031: the one reader - refuses if undeclared (no literal default)
     _L, _S = scored.get("score_f_price_mom"), scored.get("score_f_price_mom_1m")
-    _parts = [(_bl.get("long", 0.35), _L), (_bl.get("short", 0.65), _S)]
+    _parts = [(_bl["long"], _L), (_bl["short"], _S)]
     _avail = [(w, v) for w, v in _parts if v is not None]
     if _avail:
         _w = sum(w for w, _ in _avail)
@@ -4483,7 +4577,7 @@ def apply_cross_sectional_momentum(rows):
         return 0
     try:
         hi_cut, lo_cut = getattr(_cfg, "PRICE_MOM_PCTL_CUTS", (0.667, 0.333))
-        blend = getattr(_cfg, "PRICE_MOM_BLEND", {"long": 0.5, "short": 0.5})
+        blend = price_mom_blend()   # ISA-1031: the one reader (a refusal here leaves the band scores, which also refuse)
 
         def _pctl(field):
             """Percentile rank in [0,1] for rows with a value; None-valued rows excluded."""
@@ -4510,7 +4604,7 @@ def apply_cross_sectional_momentum(rows):
             if pl is None and ps is None:
                 r["price_mom_pctl"] = None
                 continue
-            parts = [(blend.get("long", 0.5), pl), (blend.get("short", 0.5), ps)]
+            parts = [(blend["long"], pl), (blend["short"], ps)]
             avail = [(w, v) for w, v in parts if v is not None]
             wsum  = sum(w for w, _ in avail)
             comb  = sum(w * v for w, v in avail) / wsum
@@ -4549,6 +4643,11 @@ def apply_cross_sectional_momentum(rows):
 
 def _score_ticker(ticker, info, inc, cf, bal, inc_q, constituents_df):
     """Helper: score one ticker and return a FIELD_MAP-aligned row dict."""
+    try:                                                    # ISA-1062: CAP-growth_screen_scoring producer
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('screener_core', '_score_ticker')
+    except Exception:                                       # noqa: BLE001 - monitoring never breaks scoring
+        pass
     pa = score_part_a(ticker, info, inc, cf, bal, inc_q)
     pb = score_part_b(ticker, info, inc, cf, bal, inc_q)
     scored = {**pa, **pb}  # pb overrides pa on key conflicts (e.g. net_debt_ebitda, interest_coverage)
@@ -5061,8 +5160,36 @@ def main():
 
 
 
+def _selftest_stoxx_resume():
+    """ISA-0879 (R16): a timed-out resolution pass resumes from the run-day cache; a new day / new file starts clean."""
+    import tempfile as _tf
+    recs = [{"isin": "I%d" % i, "country": "FR", "name": "N%d" % i, "sector": "S"} for i in range(5)]
+    calls = []
+    def _res(isin, c, n):
+        calls.append(isin)
+        return None if isin == "I3" else "T%s.PA" % isin[1:]
+    with _tf.TemporaryDirectory() as td:
+        cp = os.path.join(td, "c.json")
+        budget = {"n": 2}
+        def _dl():
+            budget["n"] -= 1
+            return budget["n"] < 0
+        r1, p1 = _resolve_stoxx_records(recs, cp, _dl, "sha1", "2026-12-09", _res, sleep_s=0)
+        assert p1 == 3 and len(calls) == 2, ("⚑ MUST-FIRE ISA-0879: the budget stops the pass with ISINs pending", p1, calls)
+        r2, p2 = _resolve_stoxx_records(recs, cp, lambda: False, "sha1", "2026-12-09", _res, sleep_s=0)
+        assert p2 == 0 and len(calls) == 5 and len(r2) == 4 and calls.count("I0") == 1, \
+            ("⚑ MUST-FIRE ISA-0879: the second call resumes - no ISIN is resolved twice; unresolvable I3 stays out", calls)
+        _resolve_stoxx_records(recs, cp, lambda: False, "sha2", "2026-12-09", _res, sleep_s=0)
+        assert len(calls) == 10, "NEGATIVE CONTROL ISA-0879: a different holdings file never reuses the cache"
+        _resolve_stoxx_records(recs, cp, lambda: False, "sha2", "2026-12-10", _res, sleep_s=0)
+        assert len(calls) == 15, "NEGATIVE CONTROL ISA-0879: a new day never reuses the cache"
+    r0, p0 = _resolve_stoxx_records(recs[:2], None, None, None, "2026-12-09", _res, sleep_s=0)
+    assert p0 == 0 and [x["ticker"] for x in r0] == ["T0.PA", "T1.PA"], "ISA-0879: no cache/deadline = the old single shot"
+
+
 def _selftest():
     """ISA-0720 (23-Sep-2026) — the forward-growth observation contract, on the COCO shapes."""
+    _selftest_stoxx_resume()
     ge = pd.DataFrame({"stockTrend": [0.10, 0.20, 0.30, 0.1527],
                        "indexTrend": [-0.4548] * 4}, index=["0q", "+1q", "0y", "+1y"])
     o = forward_growth_observation(ge)
@@ -5083,7 +5210,31 @@ def _selftest():
         "info.revenueGrowth", rv)
     rv2, _ = _rev_estimate_score(ge, {"revenueGrowth": 0.99})
     assert rv2 == 15.3, ("the forward score reads the same +1y row (labelled EPS, not revenue)", rv2)
-    print("screener_core selftest OK (ISA-0720 forward-growth observation)")
+    # ISA-1031 (P10ac R14): the declared blend is read; absent/malformed REFUSES (no literal default survives)
+    import types as _ty
+    assert price_mom_blend() == {"long": float(_cfg.PRICE_MOM_BLEND["long"]), "short": float(_cfg.PRICE_MOM_BLEND["short"])}, (
+        "NEGATIVE CONTROL: the declared PRICE_MOM_BLEND is read unchanged")
+    for _bad, _why in ((_ty.SimpleNamespace(), "absent"), (_ty.SimpleNamespace(PRICE_MOM_BLEND={"long": 0.5}), "no short"),
+                       (_ty.SimpleNamespace(PRICE_MOM_BLEND={"long": 0.35, "short": 0.35}), "sum != 1"),
+                       (_ty.SimpleNamespace(PRICE_MOM_BLEND={"long": -0.5, "short": 1.5}), "negative")):
+        try:
+            price_mom_blend(_bad); raise AssertionError("MUST-FIRE: PRICE_MOM_BLEND %s must refuse (ISA-1031)" % _why)
+        except ScoringConfigError:
+            pass
+    import score_definition as _sdx
+    assert "PRICE_MOM_BLEND" in _sdx.current_identity(refresh=True)["config"], (
+        "MUST-FIRE: the scoring-definition identity must cover the declared blend (ISA-1031 reader)")
+    _src = open(os.path.abspath(__file__), encoding="utf-8").read()
+    _pats = ['"PRICE_MOM' + '_BLEND", {', "_bl" + ".get(", "blend" + '.get("']
+    assert not [x for x in _pats if x in _src], (
+        "MUST-FIRE: no literal PRICE_MOM_BLEND default may survive in screener_core (ISA-1031)")
+    # ISA-0711 (P10ac R14): US class shares map dot->dash at the yfinance call; nothing else moves
+    assert yf_symbol("BRK.B", "SP500") == "BRK-B" and yf_symbol("BF.B", "SP500") == "BF-B", "MUST-FIRE: US class share dot -> dash"
+    assert yf_symbol("MOG.A", "MIDCAP400") == "MOG-A", "MUST-FIRE: MIDCAP400 class share"
+    for _t, _g in (("TRIG.L", "F250-SPI"), ("SMG.SW", "F250-SPI"), ("ATCO-A.ST", "STOXX600"), ("AAPL", "SP500"),
+                   ("BRK.B", "STOXX600"), ("BRK.B", None), ("RDS.AB", "SP500")):
+        assert yf_symbol(_t, _g) == _t, ("NEGATIVE CONTROL: %s in %s must be unchanged" % (_t, _g))
+    print("screener_core selftest OK (ISA-0720 forward-growth observation; ISA-1031 blend reader; ISA-0711 yf_symbol)")
     return 0
 
 if __name__ == "__main__":

@@ -340,6 +340,17 @@ def _f_executes_and_consumes(subject: str, root: str) -> dict:
                      % (subject, "; ".join("%s -> %s by %s on %s" % (r["id"], r["superseded_by"], r["item"], r["on"])
                                            for r in _ret963))),
                     "capability_registry.reconcile")
+            # ⚑ ISA-1028 (P10w): an assurance module declares no capability BY DESIGN - a typed exemption from the one
+            #   home (capability_registry.ASSURANCE_EXEMPT), never the 'nothing declared' UNKNOWN and never for any other module.
+            _ex1028 = getattr(cr, "ASSURANCE_EXEMPT", {}) or {}
+            if subject in _ex1028:
+                return _field(
+                    "GREEN",
+                    {"scope": "subject", "subject": subject, "n_capabilities": 0, "assurance_exempt": True,
+                     "exemption": _ex1028[subject]},
+                    "ISA-1028 ASSURANCE_EXEMPT: %r is an assurance module and declares no capability by design (%s)"
+                    % (subject, _ex1028[subject]),
+                    "capability_registry.ASSURANCE_EXEMPT")
             return _field(
                 UNKNOWN,
                 {"scope": "subject", "n_capabilities": 0,
@@ -718,20 +729,28 @@ def summarise(receipt: dict) -> str:
 # unverified LIVE). CLI: python3 discussion_preflight.py --analysis <analysis.json> [--write]
 # ════════════════════════════════════════════════════════════════════════════════════════
 
-def accept_analysis(doc: dict, root: str = HERE, write: bool = False) -> dict:
+def accept_analysis(doc: dict, root: str = HERE, write: bool = False, candidate_of: str = None, scheme: str = None) -> dict:
     """R13.7 - validate a material analysis and emit its ANALYSIS_ACCEPTANCE receipt (ACCEPTED or REFUSED).
-    A REFUSED receipt is still written when asked: the refusal is evidence (R2.10)."""
+    A REFUSED receipt is still written when asked: the refusal is evidence (R2.10).
+    ⚑ ISA-1033 (P10z R11, Raj 'B + C'): `scheme` = anchor scheme (default analysis_acceptance.ANCHOR_SCHEME, v2).
+    `candidate_of` = the LIVE root when `root` is a release Candidate: the BASELINE LIVE must be TRUSTED, anchors are
+    computed on the Candidate's exact bytes, and the receipt (trusted_state CANDIDATE) is written to the Candidate's receipt
+    dir, promoted with the release as declared data, and CURRENT on LIVE only because LIVE's bytes then equal it."""
     from analysis_acceptance import (analysis_contract_gaps, analysis_fingerprint, _anchor_digests,
                                      ANALYSIS_RECEIPT_REL, ANALYSIS_ACCEPTED, ANALYSIS_REFUSED, analysis_receipt_dir)
+    import analysis_acceptance as _aa1033
+    scheme = scheme or getattr(_aa1033, "ANCHOR_SCHEME", "v1")
     gaps = analysis_contract_gaps(doc)
     fp = analysis_fingerprint(doc if isinstance(doc, dict) else {"_raw": str(doc)})
     try:
         import release_gate as rg
-        v = rg.verify_live(root)
+        v = rg.verify_live(candidate_of or root)
     except Exception as exc:                                            # noqa: BLE001
         v = {"state": UNKNOWN, "why": str(exc)}
     if v.get("state") != "TRUSTED":
         gaps = gaps + ["R12.5: LIVE is %s - an analysis cannot be accepted against an unverified baseline" % v.get("state")]
+    if candidate_of and os.path.realpath(candidate_of) == os.path.realpath(root):
+        gaps = gaps + ["ISA-1033: candidate_of names the same tree as root - a candidate acceptance needs a separate Candidate"]
     rv = (doc or {}).get("revalidation") if isinstance(doc, dict) else None
     intersects = (rv or {}).get("intersects") if isinstance(rv, dict) else None
     state = ANALYSIS_ACCEPTED if not gaps else ANALYSIS_REFUSED
@@ -743,10 +762,12 @@ def accept_analysis(doc: dict, root: str = HERE, write: bool = False) -> dict:
         "fingerprint": fp, "state": state, "gaps": gaps,
         "conclusion_state": ((doc or {}).get("conclusion") or {}).get("state") if isinstance(doc, dict) else None,
         "decision_complete": state == ANALYSIS_ACCEPTED,
-        "accepted_against_build": v.get("build_id"), "trusted_state": v.get("state"),
+        "accepted_against_build": (("CANDIDATE_OF:%s" % v.get("build_id")) if candidate_of else v.get("build_id")),
+        "trusted_state": ("CANDIDATE" if (candidate_of and v.get("state") == "TRUSTED") else v.get("state")),
+        "baseline_build": v.get("build_id"), "anchor_scheme": scheme,
         "as_of": _today(), "revalidate_by": (rv or {}).get("revalidate_by") if isinstance(rv, dict) else None,
         "intersects": intersects,
-        "anchor_digests": _anchor_digests(intersects or {}, root) if state == ANALYSIS_ACCEPTED else {},
+        "anchor_digests": _anchor_digests(intersects or {}, root, scheme=scheme) if state == ANALYSIS_ACCEPTED else {},
         "analysis": doc,
         "basis": ("R13.7: a material analysis becomes decision-complete only through an ACCEPTED receipt; it "
                   "goes STALE when revalidate_by passes or any anchored byte changes (R19.3 binds a BuildSpec "
@@ -920,6 +941,21 @@ def _selftest(verbose: bool = True) -> int:
     _f963 = _f_executes_and_consumes("capital_authorisation", HERE)
     ok("ISA-0963 MUST-FIRE (real registry): capital_authorisation (retired by ISA-0954) reads RED naming its superseding capability",
        _f963.get("state") == "RED" and any(r.get("superseded_by") for r in ((_f963.get("value") or {}).get("retired") or [])), _f963)
+    _x1028 = _f_executes_and_consumes("capability_registry", HERE)
+    ok("ISA-1028 MUST-FIRE (real registry): capability_registry reads a typed ASSURANCE_EXEMPT field, not the R15.6 UNKNOWN",
+       _x1028.get("state") == "GREEN" and (_x1028.get("value") or {}).get("assurance_exempt") is True, _x1028)
+    _z1035 = _f_executes_and_consumes("isa_rationale_ledger", HERE)
+    ok("ISA-1035 MUST-FIRE: isa_rationale_ledger (the R12.3 battery) reads ASSURANCE_EXEMPT, not the R15.6 UNKNOWN",
+       (_z1035.get("value") or {}).get("assurance_exempt") is True, _z1035)
+    _z1038 = _f_executes_and_consumes("analysis_acceptance", HERE)
+    ok("ISA-1038 MUST-FIRE: analysis_acceptance (the R13.7 receipt module) reads ASSURANCE_EXEMPT, not the R15.6 UNKNOWN",
+       (_z1038.get("value") or {}).get("assurance_exempt") is True, _z1038)
+    _c1033 = accept_analysis({"analysis_id": "X"}, root=HERE, write=False, candidate_of=HERE)
+    ok("ISA-1033 NEGATIVE: a candidate acceptance naming the same tree as root is REFUSED",
+       _c1033["state"] == "REFUSED" and any("ISA-1033" in g for g in _c1033["gaps"]), _c1033.get("gaps"))
+    _y1028 = _f_executes_and_consumes("capability_checks", HERE)
+    ok("ISA-1028 MUST-FIRE: capability_checks reads ASSURANCE_EXEMPT",
+       (_y1028.get("value") or {}).get("assurance_exempt") is True, _y1028)
     _n963 = _f_executes_and_consumes("zz_no_such_subject_963", HERE)
     ok("ISA-0963 NEGATIVE CONTROL: a subject with no declared capability (retired or live) still reads UNKNOWN",
        _n963.get("state") == UNKNOWN, _n963.get("state"))

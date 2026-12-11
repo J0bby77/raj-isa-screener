@@ -508,6 +508,128 @@ def dispatch_score_ticker(ticker_sym: str, data: dict, meta: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# ISA-1068 (P10ah R18): capture-only A2_NEAR_MISS batch
+# ---------------------------------------------------------------------------
+def _is_rate_limited(err) -> bool:
+    e = str(err or "").lower()
+    return "too many requests" in e or "rate limit" in e or "429" in e
+
+
+def _fetch_with_deadline(tickers: list, deadline_s: float, workers: int = None, retry_pause_s: float = None,
+                         _fetch=None, _sleep=time.sleep, _clock=time.time) -> tuple:
+    """ISA-1068: the near-miss batch fetch with a hard deadline at reduced concurrency (R19), and ONE in-deadline retry of
+    the names Yahoo rate-limited. Unfinished names are TIME_BUDGET (never waited for). Used ONLY for the capture-only batch."""
+    try:
+        import horizon_value as _hvw
+        workers = workers or _hvw.A2_NEAR_MISS_WORKERS
+        retry_pause_s = _hvw.A2_NEAR_MISS_RETRY_PAUSE_S if retry_pause_s is None else retry_pause_s
+    except Exception:                                                   # noqa: BLE001
+        workers, retry_pause_s = workers or 6, 4.0 if retry_pause_s is None else retry_pause_s
+    t_end = _clock() + max(0.0, deadline_s)
+    res, errs = _fetch_pass(tickers, t_end - _clock(), workers, _fetch)
+    rl = [t for t, e in errs.items() if _is_rate_limited(e)]
+    if rl and _clock() + retry_pause_s < t_end - 5.0:
+        _sleep(retry_pause_s)
+        r2, e2 = _fetch_pass(rl, t_end - _clock(), max(1, workers // 2), _fetch)
+        res.update(r2)
+        for t in rl:
+            if t in r2:
+                errs.pop(t, None)
+            elif t in e2:
+                errs[t] = e2[t]
+        errs["_retry"] = {"rate_limited": len(rl), "recovered": len(r2)}
+    retry = errs.pop("_retry", None)
+    if retry:
+        res["_retry"] = retry
+    return res, errs
+
+
+def _fetch_pass(tickers: list, deadline_s: float, workers: int, _fetch=None) -> tuple:
+    """One bounded pass (see _fetch_with_deadline)."""
+    results, errors = {}, {}
+    ex = ThreadPoolExecutor(max_workers=max(1, int(workers)))
+    try:
+        if _fetch is not None:
+            _submit = _fetch
+        else:
+            try:
+                import fetch_guard as _fg
+                _submit = lambda t: _fg.with_backoff(_fetch_all_for_ticker, t)
+            except Exception:
+                _submit = _fetch_all_for_ticker
+        futures = {ex.submit(_submit, t): t for t in tickers}
+        try:
+            for fut in as_completed(futures, timeout=max(0.0, deadline_s)):
+                sym, data, err = fut.result()
+                if err or not data:
+                    errors[sym] = err or "no_data"
+                else:
+                    results[sym] = data
+        except Exception:                                                # noqa: BLE001 - TimeoutError
+            pass
+        for t in tickers:
+            if t not in results and t not in errors:
+                errors[t] = "TIME_BUDGET"
+    finally:
+        try:
+            ex.shutdown(wait=False, cancel_futures=True)
+        except TypeError:                                               # Python < 3.9
+            ex.shutdown(wait=False)
+    return results, errors
+
+
+def a2_near_miss_batch(ticker_meta: dict, month_label: str, out_path: str, t_run0: float,
+                       screen_dir: str = None, as_of: str = None, fetch_fn=None, capture_fn=None,
+                       clock=time.time) -> dict:
+    """ISA-1068: select (horizon_value.a2_near_miss_population), fetch under the declared start rule and deadline, score
+    on the growth pipeline, and PIT-capture with population_kind A2_NEAR_MISS. Returns a typed summary; never raises;
+    never touches the decision population's scored output."""
+    t0 = clock()
+    try:
+        import horizon_value as _hv
+        elapsed = t0 - t_run0
+        if elapsed > _hv.A2_NEAR_MISS_START_BY_S:
+            return {"state": "SKIPPED_TIME_BUDGET", "elapsed_s": round(elapsed, 1),
+                    "why": "decision fetch took %.0fs > start-by %.0fs - the decision population's envelope comes first"
+                           % (elapsed, _hv.A2_NEAR_MISS_START_BY_S), "n_selected": 0, "n_captured": 0}
+        pop = _hv.a2_near_miss_population(screen_dir or os.path.join(SCRIPT_DIR, "screen_history"),
+                                          as_of or date.today().isoformat(), exclude=set(ticker_meta))
+        names = pop.get("names") or []
+        summ = {k: pop.get(k) for k in ("state", "floor_pct", "band_pp", "window_days", "frames", "n_in_band",
+                                        "n_in_decision_population", "n_eligible", "budget", "over_budget", "why")}
+        summ.update(population_kind=_hv.A2_NEAR_MISS_KIND, n_selected=len(names), names=names,
+                    role="CAPTURE_ONLY - excluded from every capital consumer (ISA-1068)")
+        if pop.get("state") != "OK" or not names:
+            summ.update(state=pop.get("state") if pop.get("state") != "OK" else "NO_NEAR_MISSES", n_captured=0)
+            return summ
+        raw, errs = (fetch_fn or _fetch_with_deadline)(names, _hv.A2_NEAR_MISS_TIME_BUDGET_S)
+        _retry = raw.pop("_retry", None) if isinstance(raw, dict) else None
+        meta = {t: {"kind": _hv.A2_NEAR_MISS_KIND, "source_pipeline": "growth_stock", "name": t} for t in names}
+        scored, serr = {}, {}
+        for t in names:
+            if raw.get(t) is None:
+                continue
+            try:
+                scored[t] = dispatch_score_ticker(t, raw[t], meta[t])
+            except Exception as e:                                      # noqa: BLE001
+                serr[t] = "scoring_exception:%s" % e
+        import pit_capture as _pit
+        cap = (capture_fn or _pit.capture)(raw_data=raw, fetch_errors=errs, population=names, ticker_meta=meta,
+                                           scored_results=scored, month_label=month_label, root=SCRIPT_DIR,
+                                           out_path=os.path.join(os.path.dirname(os.path.abspath(out_path)),
+                                                                 f"pit_capture_{month_label}.jsonl"))
+        summ.update(state="OK" if cap.get("state") == "OK" else "CAPTURE_" + str(cap.get("state")),
+                    n_fetched=len(raw), n_time_budget=sum(1 for v in errs.values() if v == "TIME_BUDGET"),
+                    n_fetch_failed=sum(1 for v in errs.values() if v != "TIME_BUDGET"), n_scored=len(scored),
+                    n_rate_limited=sum(1 for v in errs.values() if _is_rate_limited(v)), rate_limit_retry=_retry,
+                    scoring_errors=dict(list(serr.items())[:10]), n_captured=cap.get("n_captured", 0),
+                    secs=round(clock() - t0, 1))
+        return summ
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FAILED", "why": "%s: %s" % (type(exc).__name__, exc), "n_selected": 0, "n_captured": 0}
+
+
+# ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
 def run(watchlist_path: str, out_path: str, month_label: str) -> dict:
@@ -515,6 +637,7 @@ def run(watchlist_path: str, out_path: str, month_label: str) -> dict:
     Full fetch + score pipeline for all watchlist, VCI, and stock sleeve tickers.
     Returns the full output dict (also written to out_path).
     """
+    _t_run0 = time.time()                            # ISA-1068: the near-miss batch's start rule reads this
     # Load watchlist_tickers.json
     if not os.path.exists(watchlist_path):
         raise FileNotFoundError(f"watchlist_tickers.json not found: {watchlist_path}")
@@ -785,9 +908,19 @@ def run(watchlist_path: str, out_path: str, month_label: str) -> dict:
     log.info(f"PIT capture (ISA-0722): {_pitc.get('state')} "
              f"{_pitc.get('n_captured')}/{_pitc.get('n_population')} captured")
 
+    # ISA-1068 (P10ah R18): CAPTURE-ONLY A2_NEAR_MISS batch, AFTER the decision population is fetched, scored and
+    # captured. Its records go to the SAME pit_capture file with population_kind A2_NEAR_MISS; they are NEVER added to
+    # `tickers` / tickers_requested (normalise_adapter, step9_pre_builder and every metrics reader see the decision
+    # population only) and horizon_value keeps their cases out of `cases`. Fail-soft (R4.12): any failure is a typed
+    # state in _meta.a2_near_miss and the decision population's output is unchanged.
+    _a2 = a2_near_miss_batch(ticker_meta, month_label, out_path, _t_run0)
+    log.info(f"A2 near-miss capture (ISA-1068): {_a2.get('state')} "
+             f"{_a2.get('n_captured', 0)}/{_a2.get('n_selected', 0)} captured")
+
     output = {
         "_meta": {
             "pit_capture": {k: v for k, v in _pitc.items() if k != "identity"},
+            "a2_near_miss": _a2,
             "month_label":               month_label,
             "produced_at":               datetime.now().strftime("%Y-%m-%d %H:%M"),
             "tickers_requested":         all_tickers,
@@ -852,8 +985,10 @@ def run(watchlist_path: str, out_path: str, month_label: str) -> dict:
     # from a batch runner that had been deleted. Single-pass IS the contract at this scale, so
     # the token is emitted unconditionally on a completed pass. Printed to stdout (not the log
     # stream) so monthly_isa_prerun's `print(stdout.strip())` surfaces it verbatim.
+    # ISA-1068: flushed - a pipe is block-buffered, and a token lost in the buffer reads INCOMPLETE to the runner
     print(f"ALL_DONE tickers={len(scored_results)} failed={len(scoring_errors)} "
-          f"requested={len(all_tickers)} workers={FETCH_WORKERS}")
+          f"requested={len(all_tickers)} workers={FETCH_WORKERS} "
+          f"a2_near_miss={_a2.get('n_captured', 0)}/{_a2.get('n_selected', 0)}", flush=True)
     return output
 
 
@@ -922,7 +1057,52 @@ def _selftest():
         and r2.get("er_state") == "MISSING_REQUIRED_INPUT", (
         "NEGATIVE CONTROL: with no forward table the E[r] is MISSING, never computed on the "
         "trailing figure", r2.get("er_state"))
-    print("fetch_watchlist_metrics selftest OK (ISA-0720 pre-run forward path)")
+    # ISA-1068 (P10ah R18): the capture-only A2_NEAR_MISS batch - offline (injected fetch / capture)
+    import tempfile as _tf68
+    _sd68 = _tf68.mkdtemp(prefix="fwm68_")
+    with open(os.path.join(_sd68, "2026-12-04_SP500_full_data.csv"), "w") as _fh:
+        _fh.write("ticker,expected_return_12_24m,final_status,er_state\nNMA,14.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\n"
+                  "HELD,15.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\nFAR,9.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\n")
+    _seen = {}
+
+    def _cap(**kw):
+        _seen.update(kw)
+        return {"state": "OK", "n_captured": len(kw["population"])}
+    import horizon_value as _hv68
+    _fl = _hv68._hurdle(None)
+    if not (_fl - _hv68.A2_NEAR_MISS_BAND_PP <= 14.0 < _fl and _fl - _hv68.A2_NEAR_MISS_BAND_PP <= 15.0 < _fl):
+        print("fetch_watchlist_metrics selftest: floor %.1f outside the fixture band - ISA-1068 checks skipped" % _fl)
+    else:
+        _r68 = a2_near_miss_batch({"HELD": {"kind": "stock_sleeve"}}, "dec_2026", os.path.join(_sd68, "wm.json"),
+                                  time.time(), screen_dir=_sd68, as_of="2026-12-05",
+                                  fetch_fn=lambda n, d: ({t: {"info": {}} for t in n}, {}), capture_fn=_cap)
+        assert _r68["names"] == ["NMA"] and _seen.get("population") == ["NMA"] and all(
+            m["kind"] == _hv68.A2_NEAR_MISS_KIND for m in _seen["ticker_meta"].values()), (
+            "⚑ ISA-1068 MUST-FIRE: the near-miss batch captures ONLY in-band names outside the decision population, "
+            "every record kind A2_NEAR_MISS", _r68)
+        _sk = a2_near_miss_batch({}, "dec_2026", os.path.join(_sd68, "wm.json"), time.time() - 1000.0,
+                                 screen_dir=_sd68, as_of="2026-12-05", fetch_fn=lambda n, d: 1 / 0, capture_fn=_cap)
+        assert _sk["state"] == "SKIPPED_TIME_BUDGET" and _sk["n_captured"] == 0, (
+            "ISA-1068 NEGATIVE CONTROL: past the start-by rule the batch never fetches (the decision envelope first)", _sk)
+        _fx68 = a2_near_miss_batch({}, "dec_2026", os.path.join(_sd68, "wm.json"), time.time(),
+                                   screen_dir=_sd68, as_of="2026-12-05", fetch_fn=lambda n, d: 1 / 0, capture_fn=_cap)
+        assert _fx68["state"] == "FAILED", ("ISA-1068 NEGATIVE CONTROL: a failing fetch is a typed state, never a raise", _fx68)
+    # R19 (ISA-1068 fix on finding): a 429 on the first pass is retried once inside the deadline; other errors are not
+    _calls = {}
+
+    def _ff(t):
+        _calls[t] = _calls.get(t, 0) + 1
+        if t == "RL" and _calls[t] == 1:
+            return t, None, "Too Many Requests. Rate limited. Try after a while."
+        if t == "BAD":
+            return t, None, "404 Not Found"
+        return t, {"info": {}}, None
+    _r19, _e19 = _fetch_with_deadline(["OK1", "RL", "BAD"], 30.0, workers=2, retry_pause_s=0.0, _fetch=_ff, _sleep=lambda s: None)
+    assert "RL" in _r19 and _calls["RL"] == 2 and _r19.get("_retry") == {"rate_limited": 1, "recovered": 1}, (
+        "⚑ ISA-1068 MUST-FIRE: a rate-limited near-miss name is retried once and recovered", _r19, _calls)
+    assert _calls["BAD"] == 1 and _e19.get("BAD") == "404 Not Found", (
+        "ISA-1068 NEGATIVE CONTROL: a non-429 failure is not retried", _calls, _e19)
+    print("fetch_watchlist_metrics selftest OK (ISA-0720 pre-run forward path; ISA-1068 near-miss batch + 429 retry)")
     return 0
 
 if __name__ == "__main__":

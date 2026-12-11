@@ -696,6 +696,28 @@ def _views_check(dest, write: bool = False) -> dict:
     return {"ok": not drift, "drift": drift}
 
 
+DEFECTKEY_PREFIX = "DEFECTKEY:"
+_CLOSED_PREFIXES = ("CLOSED", "SUPERSEDED", "ARCHIVED")
+
+
+def defect_key(raw) -> str | None:
+    """ISA-0958: the normalised cross-run identity of a STANDING defect ('fixture:X-A2:regime-stamp-basis'), or None."""
+    k = re.sub(r"\s+", "-", str(raw or "").strip().lower())
+    return k or None
+
+
+def defect_key_owner(key: str, items=None):
+    """ISA-0958: the item that owns DEFECTKEY:<key> - the latest NON-closed one if any (a live owner), else the latest
+    closed one (a regression of it). -> (item, is_live) or (None, False)."""
+    alias = DEFECTKEY_PREFIX + key
+    hits = [it for it in (items if items is not None else R.read_all()) if alias in (it.get("aliases") or [])]
+    if not hits:
+        return None, False
+    live = [it for it in hits if not str(it.get("state") or "").startswith(_CLOSED_PREFIXES)]
+    pick = sorted(live or hits, key=lambda it: str(it.get("id")))[-1]
+    return pick, bool(live)
+
+
 def record_findings(run_label: str, findings: list, *, group: str = None,
                     run_date: str = None, dry_run: bool = False) -> dict:
     """Capture EVERY finding of a run durably, and promote to the register per R7.7 (ISA-0764).
@@ -721,7 +743,8 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
         _fi_mark('isa_retrospective_intake', 'record_findings')
     except Exception:                                                   # noqa: BLE001 - monitoring never breaks capture
         pass
-    existing = {a for it in R.read_all() for a in it.get("aliases", [])}
+    _all_items = R.read_all()
+    existing = {a for it in _all_items for a in it.get("aliases", [])}
     written, informational, ledger = [], [], []
     for i, f in enumerate(findings, 1):
         title = _clean(f.get("title", ""))
@@ -739,6 +762,15 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
         if alias_h in existing:
             ledger.append({**row, "disposition": "PROMOTED",
                            "isa_id": R.resolve_alias(alias_h), "note": "already registered (re-run)"})
+            continue
+        # ⚑ ISA-0958: a STANDING defect found again by a later run is a RECURRENCE of its live owner, not a new item
+        _dk = defect_key(f.get("defect_key"))
+        _dk_owner, _dk_live = defect_key_owner(_dk, _all_items) if _dk else (None, False)
+        row["defect_key"] = _dk
+        if _dk_owner is not None and _dk_live:
+            ledger.append({**row, "disposition": "RECURRENCE", "isa_id": _dk_owner.get("id"),
+                           "note": "defect_key %s owned by live item %s - recorded as a recurrence, no new item"
+                                   % (_dk, _dk_owner.get("id"))})
             continue
         if not dec["registrable"]:
             informational.append({"file": f"weekly screen {run_label}", "line": i,
@@ -763,7 +795,7 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
         crit = dec["severity"] if dec["severity"] in SEVERITIES else "MEDIUM"
         rec = {
             "title": f"[{run_label}] {title}"[:300],
-            "aliases": [f"RETRO:{run_label}#{i}", alias_h],
+            "aliases": [f"RETRO:{run_label}#{i}", alias_h] + ([DEFECTKEY_PREFIX + _dk] if _dk else []),
             "record_type": f.get("kind") or ("RESEARCH" if RESEARCHY.search(title) else "DEFECT"),
             "criticality": crit,
             "state": "OPEN",
@@ -790,12 +822,18 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
                 rec["corrective_action"].rstrip() + "  ⚑ The run states this was fixed. No "
                 "liveness reference was named, so R7.3 refuses closure: confirm the recurrence "
                 "test, then close.")
+        if _dk_owner is not None:                       # ISA-0958: a regression of a CLOSED owner - new item, parented
+            rec["parent"] = _dk_owner.get("id")
+            rec["narrative"] = ("RECURRENCE of closed %s (defect_key %s, state %s) - a regression, recorded as a new "
+                                "item parented to it.\n\n" % (_dk_owner.get("id"), _dk, _dk_owner.get("state"))
+                                + rec["narrative"])[:7900]
         new_id = None
         if not dry_run:
             rec["id"] = R.next_id()
             R.write(rec)
             for a in rec["aliases"]:
-                R.register_alias(a, rec["id"], source="screen_central_capture")
+                if not a.startswith(DEFECTKEY_PREFIX):   # the key lives on the item (store = source of truth)
+                    R.register_alias(a, rec["id"], source="screen_central_capture")
             new_id = rec["id"]
         existing.add(alias_h)
         written.append(rec["title"])
@@ -1213,6 +1251,28 @@ def selftest(verbose=True) -> int:
             {"title": "CRITICAL - the anchor table was empty and the screen used a stale one",
              "detail": "body", **_cs}])
         ok(again["created"] == 0, "central capture is content-derived: a re-run cannot duplicate")
+        # ── ISA-0958: a standing defect found by a LATER run (new label, new wording) is a recurrence, not a new item ──
+        _k1 = record_findings("20261023_NASDAQ", [
+            {"title": "MEDIUM - X-A2 golden replay fixture check fails on permanent historic regime rows", "detail": "b",
+             "severity": "MEDIUM", "defect_key": "fixture:X-A2:regime stamp_basis", **_cs}], group="NASDAQ")
+        _k2 = record_findings("20261121_SP500", [
+            {"title": "MEDIUM — X-A2 golden pre-run replay fixture check FAILS on a permanent historical row", "detail": "b",
+             "severity": "MEDIUM", "defect_key": "Fixture:X-A2:regime  stamp_basis", **_cs}], group="SP500")
+        _own = _k1["ledger"][0]["isa_id"]
+        ok(_k1["created"] == 1 and _k2["created"] == 0 and _k2["ledger"][0]["disposition"] == "RECURRENCE"
+           and _k2["ledger"][0]["isa_id"] == _own,
+           "⚑ ISA-0958 MUST-FIRE: the second run records a RECURRENCE of %s, no new item (%s)" % (_own, _k2["ledger"]))
+        _k3 = record_findings("20261121_SP500", [
+            {"title": "MEDIUM - a different standing defect with its own key on the same run", "detail": "b",
+             "severity": "MEDIUM", "defect_key": "fixture:X-A3:other", **_cs}], group="SP500")
+        ok(_k3["created"] == 1 and _k3["ledger"][0]["isa_id"] != _own,
+           "ISA-0958 NEGATIVE CONTROL: a different defect_key is a new item")
+        _closed = dict(R.get(_own)); _closed["state"] = "CLOSED_FIXED"
+        _k4 = defect_key_owner("fixture:x-a2:regime-stamp_basis")
+        ok(_k4[0] is not None and _k4[1] is True, "ISA-0958: the owner is found by the normalised key")
+        _k5 = defect_key_owner("fixture:x-a2:regime-stamp_basis", [_closed])
+        ok(_k5[0]["id"] == _own and _k5[1] is False,
+           "ISA-0958: a CLOSED owner is returned as not-live (a regression yields a new item parented to it)")
         ok(not run_coverage(["20260814_NASDAQ"]), "a run that recorded findings is covered")
         ok(run_coverage(["20260815_SP500"]), "a screen that recorded NOTHING must fail coverage")
         record_no_findings("20260815_SP500", group="SP500")

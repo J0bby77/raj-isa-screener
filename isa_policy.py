@@ -179,6 +179,10 @@ V2_FLAGS: Dict[str, bool] = {
     # sensitivities), SHADOW only: published beside the repaired additive E[r], consumed by nothing
     # that moves capital. False: horizon_value.shadow_month returns DISABLED (UNKNOWN), never a case.
     "horizon_value_shadow":       True,
+    # ISA-0996 (P10ah R19, Raj 10-Dec-2026): Checkpoint-D tick 16 and the email build REFUSE unless every held direct
+    # stock carries a Step 5.0 issuer review or a typed exception. False: issuer_freshness.review_completeness returns
+    # GATE_DISABLED (recorded in the tick and the email, never silent). Restrict-only: it moves no capital.
+    "issuer_review_completeness_gate": True,
     # ISA-0747 (24-Sep-2026): Step 6 also fetches the provider TTM income statement for the
     # horizon-value period contract (PIT-captured, read only by Step 8h). False: not fetched ->
     # flow_ttm falls through to 4Q / FY+YTD / typed MISSING. Moves NO capital.

@@ -71,12 +71,10 @@ AJ_BELL_DEALING_COST = 5.0       # £5 per trade
 # `extract_cash_statement.FX_RATE_FRACTION` is the single home; this reads it and only falls
 # back if that import fails, in which case it uses the CORRECTED value and says so.
 # ⚑ ISA-0810 (19-Nov-2026) CORRECTION OF THE NOTE ABOVE: the 0.50% rows are INCOME conversions; DEALING FX is
-#   tiered (0.75% on the first GBP 10k) - extract_cash_statement.dealing_fx_gbp. FX_COST_PCT has no reader in this
-#   module (kept for import compatibility); never use it to cost a deal.
-try:
-    from extract_cash_statement import FX_RATE_FRACTION as FX_COST_PCT   # 0.005
-except Exception:                                                        # pragma: no cover
-    FX_COST_PCT = 0.005          # AJ Bell 0.50% — NOT 0.75%; see register H13
+#   tiered (0.75% on the first GBP 10k) - extract_cash_statement.dealing_fx_gbp.
+# ⚑ ISA-0831 T4 (P10z R10, 08-Dec-2026): the FX_COST_PCT alias (no reader, plus a literal 0.005 fallback - a second
+#   home) is REMOVED. FX_RATE_FRACTION is the income-conversion rate and only extract_cash_statement reads it
+#   (consistency_check.pair_fx_income_rate_single_reader); a deal is costed by dealing_fx_gbp.
 
 # Minimum trade size (below this dealing costs make trade uneconomical)
 MIN_ECONOMIC_TRADE = 500.0
@@ -570,8 +568,8 @@ def run_analytics(
     section_a = {
         "description": (
             "Fund sleeve weighted average return. "
-            "Claude must populate est_return_pct for each fund row (from AJ Bell/Morningstar) "
-            "then compute: sum(actual_pct * est_return_pct) across all funds. "
+            "est_return_pct is the C4 corroborator (ISA-1002): fund_performance's realised 3y annualised from "
+            "the NAV cache, filled mechanically - never typed; the operative Section A is Step 6.08's. "
             "Compare to 12% threshold. PASS if >=12%, FAIL if <12%."
         ),
         "fund_rows":           fund_drift_rows,
@@ -586,9 +584,10 @@ def run_analytics(
     fund_actions = []
     if _fr is not None and getattr(_cfg, "FUND_RETURN_SOURCING", False):
         try:
-            _cache = _fr.default_cache_path(SCRIPT_DIR)
             _gfunds = _gate_eligible_funds(funds_list, target_weights)   # WP-5 hedge exclusion
-            _returns = _fr.source_fund_returns(_gfunds, cache_path=_cache, fetch=True)
+            # ISA-1002: the corroborator's ONE home - realised 3y from the NAV cache (the hand-typed
+            #   fund_returns_cache.json is FROZEN_HISTORICAL and no longer read or fetched into)
+            _returns = _fr.nav_corroborator_returns(_gfunds, date.today())
             for _row in fund_drift_rows:
                 _k = (_row.get("ticker") or _row.get("name") or "").upper()
                 _ri = _returns.get(_k, {})

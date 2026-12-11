@@ -440,6 +440,7 @@ def exposures(book: Dict[str, float], *, nav_gbp: float, tax: dict) -> dict:
 def book_invariant(book: Dict[str, float], *, nav_gbp: float, tax: dict,
                    pre_book: Dict[str, float]) -> dict:
     """Final-allocation invariant: no sector/theme whose exposure INCREASED is above its cap."""
+    _fi_mark("concentration_control", "book_invariant")    # P10u R6: CAP-concentration_gate producer (engine path)
     e0, e1 = exposures(pre_book, nav_gbp=nav_gbp, tax=tax), exposures(book, nav_gbp=nav_gbp, tax=tax)
     viol = []
     sl1 = e1["sleeve_gbp"]

@@ -238,6 +238,11 @@ def resolve_targets(args):
 
 
 def main():
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('vci_prescore', 'main')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the Stage-0 CLI
+        pass
     ap = argparse.ArgumentParser(description="VCI Stage 0 Universal Quant Merit Score")
     ap.add_argument("themes", nargs="*", help="theme numbers or 'all'")
     ap.add_argument("--tickers", nargs="*", help="ad-hoc ticker list (overrides themes)")
@@ -361,4 +366,14 @@ if __name__ == "__main__":
     if "--selftest" in sys.argv:
         _selftest()
         sys.exit(0)
-    main()
+    try:
+        main()
+    finally:
+        # ISA-0769/0770 (P10k): bind this CLI's live marks to the VCI run session and flush (no marks -> no write)
+        try:
+            import framework_integrity as _fi_x
+            _fl = _fi_x.flush_vci_process()
+            if _fl.get("state") not in ("NOTHING_TO_FLUSH",):
+                print("EXECUTION_LEDGER %s binding=%s" % (_fl.get("state"), _fl.get("binding")), file=sys.stderr)
+        except Exception:                                               # noqa: BLE001
+            pass

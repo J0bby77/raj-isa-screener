@@ -888,6 +888,202 @@ def check_vci_size_pct():
                   ",".join(sorted({got[b][0] for b in got})), expected, actual)
 
 
+def check_issuer_evidence_coverage():
+    """ISA-0713 (P10r, 06-Dec-2026): the issuer coverage capability CONSUMED and DECISION-EFFECTIVE through the real
+    capital_decision_engine gates (held_topup_gate -> _issuer_gate for held top-ups; new_name_issuer_gate for NEW
+    names), on reviews built with the real issuer_freshness constructors. ALLOW and CARRY pass (CARRY names the event);
+    an unresolved calendar or an after-cutoff readout HARD_BLOCKS; a missing review HARD_BLOCKS; the same failure on
+    a HOLD is an EVIDENCE_EXCEPTION that never sells; NOT_YET_ANNOUNCED does not block (negative control); a discovery
+    hit never closes a population gap."""
+    import issuer_freshness as _if
+    import capital_decision_engine as _cde
+    A = _if.attempt
+    pk = lambda t: _if.research_pack(t, {q: {"answer": "none", "source": "IR", "source_quality": _if.SOURCE_HIERARCHY[0]}
+                                         for q in _if.RESEARCH_QUESTIONS})
+    base = dict(route="held", underwriting_cutoff="2026-08-09", decision_at="2026-09-20", retrieved_at="2026-09-20T10:00Z")
+    conf = _if.resolve_event_date([A("ISSUER_IR_FILING_EXCHANGE", source="IR", value="2026-10-02")])
+    rv = {
+        "CARRY": _if.issuer_review("CARRY", events=[], pack=pk("CARRY"), next_event_date=conf, **base),
+        "FAIL": _if.issuer_review("FAIL", events=[], pack=pk("FAIL"), next_event_date=_if.resolve_event_date(
+            [A("PRIMARY_STRUCTURED_ADAPTER", source="yfinance", failed=True)]), **base),
+        "NYA": _if.issuer_review("NYA", events=[], pack=pk("NYA"), next_event_date=_if.resolve_event_date(
+            [A("ISSUER_IR_FILING_EXCHANGE", source="IR", not_announced=True)]), **base),
+        "READOUT": _if.issuer_review("READOUT", events=[_if.event("E-R", "CLINICAL_READOUT", occurred_at="2026-08-10",
+                                                                    source="issuer IR")],
+                                     pack=pk("READOUT"), next_event_date=conf, **base),
+    }
+    rv["LATE"] = dict(rv["CARRY"], ticker="LATE", next_event_date="2026-10-20")
+    ident = {"vci_budget": {"calc_id": "CK-0713", "rows": [], "refusals": []}, "issuer_reviews": rv}
+    asof = "2026-09-20"
+    codes = lambda g: sorted(r.get("code") for r in g.get("reasons") or [])
+    ev = lambda g: (g.get("record") or {}).get("issuer_event") or {}
+    h_allow = _cde.held_topup_gate("LATE", ident, asof)
+    h_carry = _cde.held_topup_gate("CARRY", ident, asof)
+    h_fail = _cde.held_topup_gate("FAIL", ident, asof)
+    h_absent = _cde.held_topup_gate("NOREVIEW", ident, asof)
+    n_fail = _cde.new_name_issuer_gate("FAIL", ident, asof, True)
+    n_nya = _cde.new_name_issuer_gate("NYA", ident, asof, True)
+    n_readout = _cde.new_name_issuer_gate("READOUT", ident, asof, True)
+    hold = _if.capital_disposition(rv["FAIL"], action="HOLD", as_of=asof)
+    book = {"_meta": {"source_file": "fixture", "data_date": "20-Sep-2026"},
+            "stocks": [{"ticker": t, "value_gbp": 1000.0} for t in ("A", "B", "C", "D", "E", "F")]}
+    pop = _if.held_direct_stock_population(book)
+    cov = _if.coverage_verdict(pop, [dict(rv["NYA"], ticker=t) for t in ("A", "B", "C", "D", "E")],
+                               discovery_corpus_hits=["F mentioned in the mid-month brief"], _produce=False)
+    actual = {
+        "a_allow": [h_allow["disposition"], ev(h_allow).get("disposition")],
+        "b_carry": [h_carry["disposition"], ev(h_carry).get("disposition"), bool(ev(h_carry).get("carried"))],
+        "c_block_new": [n_fail["disposition"], codes(n_fail)],
+        "d_topup_block_and_hold_exception": [h_fail["disposition"], codes(h_fail), hold["disposition"],
+                                             hold["may_sell_on_this_evidence"]],
+        "e_absent": [h_absent["disposition"], codes(h_absent)],
+        "f_negative_not_yet_announced": [n_nya["disposition"], ev(n_nya).get("disposition")],
+        "g_after_cutoff_readout": [n_readout["disposition"], codes(n_readout)],
+        "h_population": [cov["state"], cov.get("missing")],
+    }
+    expected = {
+        "a_allow": [None, "ALLOW"],
+        "b_carry": [None, "CARRY_EVENT_EXPLICITLY", True],
+        "c_block_new": ["HARD_BLOCKED", ["ISSUER_EVIDENCE_BLOCK_NEW_CAPITAL"]],
+        "d_topup_block_and_hold_exception": ["HARD_BLOCKED", ["ISSUER_EVIDENCE_BLOCK_NEW_CAPITAL"], "EVIDENCE_EXCEPTION", False],
+        "e_absent": ["HARD_BLOCKED", ["ISSUER_REVIEW_ABSENT"]],
+        "f_negative_not_yet_announced": [None, "ALLOW"],
+        "g_after_cutoff_readout": ["HARD_BLOCKED", ["ISSUER_EVIDENCE_BLOCK_NEW_CAPITAL"]],
+        "h_population": ["INCOMPLETE", ["F"]],
+    }
+    return record("CAP-issuer_evidence_coverage",
+                  "held top-up + new-name gates on typed reviews (ALLOW/CARRY/BLOCK/ABSENT/NYA/readout) + 6-name population",
+                  {"as_of": asof, "tickers": sorted(rv)}, {"coverage": cov["state"], "n_expected": pop["n_expected"]},
+                  {"held_topup_gate": "capital_decision_engine.held_topup_gate -> _issuer_gate",
+                   "new_name_issuer_gate": "capital_decision_engine.new_name_issuer_gate"},
+                  "HARD_BLOCKED", expected, actual)
+
+
+def _risk_store_fixture(seed=708, weeks=80):
+    """Two-name weekly GBP total-return store (the capital_decision_engine ISA-0708 selftest shape)."""
+    rnd = random.Random(seed)
+    d0 = datetime.date(2024, 1, 5)
+    dates = [(d0 + datetime.timedelta(weeks=i)).isoformat() for i in range(weeks)]
+    st = {"names": {}}
+    for t, vol in (("AAA", 0.03), ("BBB", 0.05)):
+        lv, obs = 100.0, {}
+        for dd in dates:
+            lv *= 1.0 + rnd.gauss(0.001, vol)
+            obs[dd] = {"gbp": lv}
+        st["names"][t] = {"currency": "GBP", "total_return_basis": True, "observations": obs}
+    return st
+
+
+def check_sleeve_risk_share_ceiling():
+    """ISA-0950 (P10u R6): sleeve_risk.risk_shares CONSUMED and DECISION-EFFECTIVE through the real
+    capital_decision_engine.constraints_for (bundle feasibility -> selected action). The pre-trade shares and the
+    authority calc id come from sleeve_risk (the ONE home, ISA-0708); the post-trade share is the same primitive on the
+    proposed weights. The ceiling is placed between BBB's pre- and post-trade share, so an addition that RAISES BBB
+    through it is a D27 BREACH naming the calc id; the same ceiling with a BBB TRIM moves the breach to AAA (the trim
+    pushes AAA's share through the ceiling - a bundle may not CREATE a breach on any name, so the ceiling binds on the
+    passive name too; comparator arm), and a ceiling above both shares is no breach (negative control)."""
+    import sleeve_risk as _sr
+    import capital_decision_engine as _cde
+    st = _risk_store_fixture()
+    pf = {"stocks": [{"ticker": "AAA", "value_gbp": 6000.0}, {"ticker": "BBB", "value_gbp": 4000.0}]}
+    pre = _sr.risk_shares(st, pf)["shares"]
+    calc_id = _sr.risk_share_authority(st, pf).get("risk_share_calc_id")
+    post_add = _sr.risk_shares(st, pf, weights={"AAA": 6000.0, "BBB": 7000.0})["shares"]
+    post_trim = _sr.risk_shares(st, pf, weights={"AAA": 6000.0, "BBB": 2000.0})["shares"]
+    ceiling = round(100.0 * (pre["BBB"] + post_add["BBB"]) / 2.0, 4)
+    add = _cde.constraints_for((("BBB", 3000.0),), {"state": "MEASURED", "risk_shares": post_add}, pre, ceiling, 1e9,
+                               risk_share_calc_id=calc_id)
+    trim = _cde.constraints_for((("BBB", -2000.0),), {"state": "MEASURED", "risk_shares": post_trim}, pre, ceiling, 1e9,
+                                risk_share_calc_id=calc_id)
+    high = _cde.constraints_for((("BBB", 3000.0),), {"state": "MEASURED", "risk_shares": post_add}, pre, 100.0, 1e9,
+                                risk_share_calc_id=calc_id)
+    d27 = lambda br: [(b.get("ticker"), b.get("risk_share_calc_id") == calc_id) for b in br
+                      if b.get("constraint") == "D27 sleeve risk-share ceiling"]
+    actual = {"add_through_ceiling": d27(add), "trim_same_ceiling": d27(trim), "ceiling_above_both": d27(high),
+              "calc_id_identified": bool(calc_id)}
+    expected = {"add_through_ceiling": [("BBB", True)], "trim_same_ceiling": [("AAA", True)], "ceiling_above_both": [],
+                "calc_id_identified": True}
+    return record("CAP-sleeve_risk_share_ceiling", "BBB add raises its share through the D27 ceiling; trim / high ceiling arms",
+                  {"weights_pre": {"AAA": 6000.0, "BBB": 4000.0}, "ceiling_pct": ceiling},
+                  {"pre_BBB": round(pre["BBB"], 6), "post_add_BBB": round(post_add["BBB"], 6), "calc_id": calc_id},
+                  {"constraints_for": "capital_decision_engine.constraints_for"},
+                  "BREACH" if d27(add) else "NO_BREACH", expected, actual)
+
+
+def check_concentration_gate():
+    """ISA-0465 (P10u R6): the adopted caps CONSUMED and DECISION-EFFECTIVE through the real
+    capital_decision_engine.concentration_eval (the function build() calls on EVERY candidate bundle; in mode LIVE a
+    non-PASS appends a hard breach). Producer = concentration_control.book_invariant (the ONE home). MUST-FIRE: sector
+    13% of NAV after the addition; an UNMAPPED addition gets no headroom. NEGATIVE CONTROLS: 11% sector passes; a
+    same-theme switch that does not raise the theme's GBP passes (net post-trade book, ISA-0621). The live mode is read
+    from concentration_control.mode() - a SHADOW/OFF flag makes this check fail (the DE claim would be false)."""
+    import capital_decision_engine as _cde
+    import concentration_control as _ccm
+    tax = {"sector": {"A": {"value": "Tech"}, "B": {"value": "Tech"}, "C": {"value": "Energy"}, "D": {"value": "Energy"}},
+           "theme": {"A": ["ai"], "B": ["ai"], "C": [], "D": []}, "aliases": {}}
+    held = {"A": 6000.0, "C": 20000.0, "D": 20000.0}
+    nav = 100000.0
+    sec = _cde.concentration_eval((("B", 7000.0),), held, nav, tax)
+    ok_sec = _cde.concentration_eval((("B", 5000.0),), dict(held, X=0.0), nav, tax)
+    unk = _cde.concentration_eval((("ZZZ", 1000.0),), held, nav, tax)
+    sw = _cde.concentration_eval((("A", -3000.0), ("B", 3000.0)), held, nav, tax)
+    kinds = lambda g: sorted({v.get("kind") for v in g.get("violations") or []})
+    actual = {"sector_13pct": [sec["state"], "sector" in kinds(sec)],
+              "sector_11pct": "sector" in kinds(ok_sec),
+              "unmapped": [unk["state"], unk.get("unknown_additions")],
+              "same_theme_switch": [sw["state"], kinds(sw)],
+              "mode_binds": _ccm.mode()}
+    expected = {"sector_13pct": ["FAIL", True], "sector_11pct": False, "unmapped": ["FAIL", ["ZZZ"]],
+                "same_theme_switch": ["PASS", []], "mode_binds": "LIVE"}
+    return record("CAP-concentration_gate", "engine concentration_eval: sector 13%/11%, unmapped, same-theme switch; mode LIVE",
+                  {"held": held, "nav": nav}, {"book_invariant": "concentration_control.book_invariant"},
+                  {"concentration_eval": "capital_decision_engine.concentration_eval", "mode": _ccm.mode()},
+                  sec["state"], expected, actual)
+
+
+def check_risk_review_authority():
+    """ISA-0915/0916 (P10u R6): risk_review_state.appetite_permission CONSUMED and DECISION-EFFECTIVE through the real
+    capital_decision_engine._appetite_permission_for (approve_action / execution_check gate). On a temp store: no
+    authority and no approval -> REFUSED_APPETITE_APPROVAL_ABSENT; an approval naming THIS receipt -> RECEIPT_APPROVAL;
+    one naming another receipt -> REFUSED (negative control); a VALID standing grant at the current policy fingerprint
+    -> STANDING_AUTHORITY; a grant at a different fingerprint is OUT_OF_SCOPE -> REFUSED (negative control); a PASS
+    guard -> NOT_REQUIRED. Nothing touches the live store."""
+    import capital_decision_engine as _cde
+    import risk_review_state as _rrs
+    guard = {"state": "REVIEW_REQUIRED", "selected": {"post_loss_pct": 53.0, "appetite_pct": 50.0, "post_loss_gbp": 83000.0}}
+    rc = {"appetite_guard": guard, "receipt_id": "CDR-ck-0915"}
+    out = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        out["none"] = _cde._appetite_permission_for(rc, None, root=tmp)["state"]
+        out["receipt_approval"] = _cde._appetite_permission_for(
+            rc, {"appetite_approval": {"approved_by": "Raj", "receipt_id": "CDR-ck-0915"}}, root=tmp)["state"]
+        out["other_receipt"] = _cde._appetite_permission_for(
+            rc, {"appetite_approval": {"approved_by": "Raj", "receipt_id": "CDR-other"}}, root=tmp)["state"]
+        out["pass_guard"] = _cde._appetite_permission_for({"appetite_guard": {"state": "PASS"}, "receipt_id": "x"},
+                                                         None, root=tmp)["state"]
+
+        def grant(fp, eid):
+            _rrs._write(tmp, {"event_id": eid, "event": "STANDING_AUTHORITY_GRANTED", "constraint": _rrs.SEVERE,
+                              "scope": {"policy_fingerprint": fp}, "granted_by": "fixture", "granted_on": "2026-11-01",
+                              "words": "fixture grant", "accepted_reference": {"post_loss_gbp": 82000.0},
+                              "recorded_at": "2026-11-01T00:00:00+00:00"})
+        grant("0000000000000000", "RRA-ck-out-of-scope")
+        out["grant_out_of_scope"] = _cde._appetite_permission_for(rc, None, root=tmp)["state"]
+    with tempfile.TemporaryDirectory() as tmp2:
+        _rrs._write(tmp2, {"event_id": "RRA-ck-valid", "event": "STANDING_AUTHORITY_GRANTED", "constraint": _rrs.SEVERE,
+                           "scope": {"policy_fingerprint": _rrs.policy_fingerprint()}, "granted_by": "fixture",
+                           "granted_on": "2026-11-01", "words": "fixture grant",
+                           "accepted_reference": {"post_loss_gbp": 82000.0}, "recorded_at": "2026-11-01T00:00:00+00:00"})
+        out["grant_valid"] = _cde._appetite_permission_for(rc, None, root=tmp2)["state"]
+    expected = {"none": "REFUSED_APPETITE_APPROVAL_ABSENT", "receipt_approval": "RECEIPT_APPROVAL",
+                "other_receipt": "REFUSED_APPETITE_APPROVAL_ABSENT", "pass_guard": "NOT_REQUIRED",
+                "grant_out_of_scope": "REFUSED_APPETITE_APPROVAL_ABSENT", "grant_valid": "STANDING_AUTHORITY"}
+    return record("CAP-risk_review_authority", "REVIEW_REQUIRED plan: none / receipt approval / other receipt / grants / PASS guard",
+                  {"guard": guard, "receipt_id": rc["receipt_id"]}, {"policy_fingerprint": _rrs.policy_fingerprint()},
+                  {"_appetite_permission_for": "capital_decision_engine._appetite_permission_for"},
+                  out["none"], expected, out)
+
+
 CHECKS = {
     "CAP-stock_max_gbp": check_stock_max_gbp,
     "CAP-fund_max_gbp": check_fund_max_gbp,
@@ -911,6 +1107,10 @@ CHECKS = {
     "CAP-ratchet_route": check_ratchet_route,
     "CAP-vci_binary_risk_committed": check_vci_binary_risk_committed,
     "CAP-vci_size_pct": check_vci_size_pct,
+    "CAP-issuer_evidence_coverage": check_issuer_evidence_coverage,   # ISA-0713 (P10r)
+    "CAP-sleeve_risk_share_ceiling": check_sleeve_risk_share_ceiling,   # ISA-0950 (P10u R6)
+    "CAP-concentration_gate": check_concentration_gate,   # ISA-0465 (P10u R6)
+    "CAP-risk_review_authority": check_risk_review_authority,   # ISA-0915/0916 (P10u R6)
 }
 
 
@@ -932,6 +1132,8 @@ def _selftest(verbose: bool = True) -> int:
     # check_held_position_review check_graduation_disposition check_thesis_state check_min_hold_verdict
     # check_mctr check_ratchet_route check_vci_lifecycle check_held_underwriting
     # check_broker_dealability check_feasible_opportunity_set check_vci_size_pct
+    # check_issuer_evidence_coverage
+    # check_sleeve_risk_share_ceiling check_concentration_gate check_risk_review_authority
     recs = run_all()
     for cap, rec in recs.items():
         assert "error" not in rec, "%s: check raised %s" % (cap, rec.get("error"))

@@ -22,7 +22,8 @@ Canonical actions — each is an unambiguous INSTRUCTION:
 CANONICAL_ACTIONS = ["BUY", "START", "ADD", "TRIM", "SELL", "HOLD", "WATCH"]
 
 DESCRIPTIONS = {
-    "BUY":   "Buy now — full position. Eligible, at/within entry, no disqualifier.",
+    "BUY":   "Buy now — full position. Eligible, no disqualifier; the price limit is the capital engine's economic "
+             "maximum (the legacy entry level is a reference only, ISA-0806/0814).",
     "START": "Start a partial position now — divergence (estimates up / price down) or entry not yet "
              "confirmed; size-capped, confirm at review.",
     "ADD":   "Add to an existing holding — only above the fresh-capital bar; never average down.",
@@ -96,3 +97,25 @@ def to_ledger_decision(action):
     never raises (decision_ledger only accepts buy/trim/sell/top_up/PASS/hold). None if unrecognised."""
     canon = normalize_action(action)
     return _LEDGER_DECISION.get(canon) if canon else None
+
+
+def _selftest():
+    """R5.5 (P10ae R16): the vocabulary maps legacy labels and refuses what it does not know."""
+    assert normalize_action("Buy Now Candidate") == "BUY" and normalize_action("STARTER") == "START" \
+        and normalize_action("top_up") == "ADD", "MUST-FIRE: legacy and stack labels map onto the canonical vocabulary"
+    assert to_ledger_decision("STARTER") == "buy" and to_ledger_decision("WATCH") == "PASS", "MUST-FIRE: ledger vocabulary"
+    assert not any("within entry" in d.lower() for d in DESCRIPTIONS.values()) and "economic" in DESCRIPTIONS["BUY"], \
+        "MUST-FIRE ISA-0806/0814: no description presents the entry level as a condition (reference only)"
+    assert normalize_action("T1 Qualified - engine decides capital") is None and \
+        label_for("T1 Qualified - engine decides capital") == "T1 Qualified - engine decides capital", \
+        "NEGATIVE CONTROL: an engine-era status label is not an instruction - not normalised, passed through unchanged"
+    assert normalize_action(None) is None and to_ledger_decision("nonsense") is None, \
+        "NEGATIVE CONTROL: an unknown or absent label is None, never a default action"
+    print("action_language selftest OK")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    if "--selftest" in _sys.argv:
+        _sys.exit(_selftest())

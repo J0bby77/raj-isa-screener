@@ -52,21 +52,23 @@ CAPITAL_GATING = {
     "REGIME_COVERAGE_MULTIPLIER": ("capital_destination.py", "Fraction of the sleeve median max drawdown a destination must have LIVED THROUGH; below it the fund is REFUSED as a destination for new capital (ISA-0154 / D-19)."),
     "SN_RATIO_ADMISSIBLE": ("capital_destination.py", "Signal/noise variance ratio above which trailing return may ORDER destinations rather than merely veto them (ISA-0153 / D-18)."),
     "SOURCE_WEIGHTS": ("scoring_config.py", "Selects SUMMARY, which is the set stock capital is deployed from."),
-    "APS_FRESH_CAPITAL_BAR": ("scoring_config.py", "Source Score at or above the bar makes a name eligible for FRESH CAPITAL."),
-    "ER_DEPLOY_FLOOR": ("scoring_config.py", "Hard floor on expected return; below it, no deployment."),
-    "ER_RERATE_CAP": ("scoring_config.py", "Clamps the re-rate term inside E[r]; fires on 189 of 312 names (ISA-0029)."),
+    "APS_FRESH_CAPITAL_BAR": ("scoring_config.py", "RESTRICT-ONLY nomination pre-filter (ISA-0284, P10y 07-Dec-2026): rerank_watchlist tags a held name add_worthy (the only held top-up the router admits) and stacks a candidate only at/above the bar; it never approves, orders or sizes - the capital decision engine records Source Score as screening/diagnostic."),
+    "ER_DEPLOY_FLOOR": ("scoring_config.py", "DERIVED identity (ISA-0831 T4, P10z 08-Dec-2026): REQUIRED_RETURN_MID (operative anchor, target_state) + ER_FRICTION_BUFFER - the deployment hurdle; below it, no deployment. Receipts bind both parts separately (hurdle_basis, ISA-0852)."),
+    # ISA-0831 T4 (P10z R10, 08-Dec-2026; 12-Nov form row "Buffer is declared policy. Version both separately."; Raj 08-Dec).
+    "ER_FRICTION_BUFFER": ("scoring_config.py", "The declared friction/FX/estimation margin (pp) over the operative required return that forms the deployment hurdle ER_DEPLOY_FLOOR (12-Nov row: declared policy, versioned separately; receipts bind it as hurdle_basis.er_friction_buffer_pp)."),
+    "ER_RERATE_CAP": ("scoring_config.py", "Bounds the approved re-rate r that the OPERATIVE ER12 central applies (horizon_value P_T x (1+r)) and the legacy E[r]; every ER12 case records the two-sided r = 0 comparison (rerate_envelope, INFORMATIONAL - ISA-0290, Raj 07-Dec-2026)."),
     "ER_RERATE_NEUTRAL_BAND": ("scoring_config.py", "Decides which names get zero re-rate credit rather than a penalty."),
-    "EVIDENCE_ER_CONF_MIN": ("scoring_config.py", "er_confidence floor for the fundamentals evidence route."),
+    "EVIDENCE_ER_CONF_MIN": ("scoring_config.py", "One limb of the t1_gates fundamentals evidence-certification route (evidence_state -> sizing rung) and the D-24 reachability assertion; er_confidence reaches it only with re-rate credit, so it does NOT validate standalone fundamentals (ISA-0292, P10y 07-Dec-2026)."),
     "MIN_HOLD_DAYS": ("scoring_config.py", "Anti-churn rule; blocks an exit inside the window. Not paused with the rest of compliance."),
-    "DRAWDOWN_TRANCHES": ("scoring_config.py", "The B1 crossing thresholds observed against the episode high (S3/B04: observations, not purchases)."),
+    "DRAWDOWN_TRANCHES": ("scoring_config.py", "Declared mirror (ISA-0288, P10y 07-Dec-2026) of the S3/B04 crossing thresholds - DRAWDOWN_OPPORTUNITY_POLICY {10: 1, 20: 2} + DRAWDOWN_REVIEW_PCT 30 (Raj 10-Oct-2026): observations, not purchases. No reader; drawdown_monitor derives the set and its selftest asserts equality with this literal."),
     "DRAWDOWN_LOOKBACK": ("scoring_config.py", "Window defining the trailing high the ladder measures against."),
-    "DRAWDOWN_BUFFER_GBP": ("scoring_config.py", "Cash excluded from the deployable reserve."),
+    "DRAWDOWN_BUFFER_GBP": ("scoring_config.py", "RETIRED AS A CONTROL 07-Dec-2026 (ISA-0286, P10y; 12-Nov form row + Raj D23): it was a second residual-cash withholding beside the D23 reserve; the drawdown review now reads target_weights.stock_sleeve.cash_reserve_gbp. No reader (pair_cash_reserve_is_single_topup_control); kept here so the retirement stays on the record."),
     "PRICE_MOM_BLEND": ("scoring_config.py", "Reintroduces the 21 days the 12-1m window deliberately skips (ISA-0146 / BL-6)."),
     "PRICE_MOM_PCTL_CUTS": ("scoring_config.py", "Cross-sectional cuts converting momentum into the score that selects SUMMARY."),
     "PRICE_MOM_LOOKBACK": ("scoring_config.py", "Momentum measurement window."),
     "PRICE_MOM_SKIP": ("scoring_config.py", "Days skipped to exclude short-term reversal."),
-    "CONVICTION_FRACTIONS": ("scoring_config.py", "Conviction bands; gates deployment at Step 9."),
-    "VCI_SOURCE_WEIGHTS": ("scoring_config.py", "Ranks the VCI sleeve, from which real starters are bought."),
+    "CONVICTION_FRACTIONS": ("scoring_config.py", "DISPLAY ONLY (ISA-0285, P10y 07-Dec-2026): the preliminary scorecard band label on the email case header (normalise_adapter); the /100 conviction score is retired (D21) and no capital route reads these bins."),
+    "VCI_SOURCE_WEIGHTS": ("scoring_config.py", "ADVISORY nomination prior for the VCI source score (VCI_RANK_MODE advisory; email ordering and capture, no capital reader); the declared 5-term vector is the ONLY vector read - the calibration state is never auto-adopted (ISA-0300, P10y 07-Dec-2026)."),
     "FX_RATE_FRACTION": ("extract_cash_statement.py", "Income/corporate-action FX conversion (0.50%). DEALING FX is tiered - extract_cash_statement.dealing_fx_gbp (ISA-0810)."),
     # ⚑ ISA-0729 (23-Sep-2026): ISA-0465 (16-Sep) DECLARED rationale for these two backstops in
     #   isa_rationale_declarations.json but never listed them here, so refresh() refused the whole
@@ -79,8 +81,89 @@ CAPITAL_GATING = {
     "RISK_APPETITE": ("isa_policy.py", "Raj's whole-ISA loss limit (P-D, ISA-0888, 24-Oct-2026): a plan that RAISES the governing severe-scenario loss while it is at/above the limit is REVIEW_REQUIRED and its buys execute only with Raj's explicit Checkpoint-D tick-14 approval; never a sale."),
     # ISA-0907 (P8b, 25-Nov-2026): Raj's Active sell-off standing constraint (Q1-A / Q2-A).
     "SELL_OFF_RULE": ("isa_policy.py", "Raj's Active sell-off constraint (ISA-0907, Q1-A/Q2-A 25-Nov-2026): while VUAG.L is >= 8% below its 63-session closing high, a donor's mandate comparator is >= 10% below its own, Raj has declared a disorderly market, or the measurement is UNKNOWN, fund trims may NOT fund stock purchases (trim capacity 0; refused again at the quote); restrict-only, never a forced trade."),
+    # ISA-0930 (P10j, 02-Dec-2026): Raj 'Register, values unchanged' - ER12-chain method constants (R12.3).
+    "BASIC_PROXY_SENSITIVITY_RATIO": ("horizon_value.py", "Mandatory share-count sensitivity when no admissible dilution ratio exists (x1.0 BASIC_PROXY central); a hurdle flip under x1.044 -> MANDATORY_SENSITIVITY_FLIP -> REVIEW (refuses new capital until resolved)."),
+    "COVERAGE_DRIFT_RATIO": ("pit_capture.py", "Alarm threshold on capture-to-capture coverage of each capital input field (EPS/revenue consensus, TTM EBITDA, net debt, share rows); an alarm is the pre-run warning that a provider dropped a field every ER12 central depends on (ISA-0985: diluted shares 204/204 -> 0/78 went unseen)."),
+    "DEFINITION_TOL_MARGIN": ("issuer_freshness.py", "G5 definition reconciliation (margins): an issuer ACTUAL in the same document must match the provider figure within 75bp, else the guidance is SENSITIVITY_ONLY (cannot set the central)."),
+    "DEFINITION_TOL_REL": ("issuer_freshness.py", "G5 definition reconciliation (absolutes): an issuer ACTUAL in the same document must match the provider figure within 3% relative, else the guidance is SENSITIVITY_ONLY."),
+    "DILUTION_RATIO_BOUNDS": ("horizon_value.py", "Admissible band for a name's own point-in-time diluted/basic ratio applied to balance-sheet shares in the EV denominator; outside it the ratio is not used and BASIC_PROXY applies with its mandatory sensitivity."),
+    "DILUTION_RATIO_MAX_AGE_DAYS": ("horizon_value.py", "Maximum age of the PIT diluted/basic ratio (period end <= two quarters before as_of) admissible for the EV share count; older ratios fall to BASIC_PROXY + mandatory sensitivity."),
+    "ER12_GUIDANCE_OVERLAY": ("horizon_value.py", "Rollback switch for the ISA-0930 covered-FY guidance overlay: True lets an ADMITTED issuer guidance row set the margin of the fiscal segment it covers (central moves either way) with mandatory low-end and carried-forward sensitivities; False = HV-1.3."),
+    "EV_GROWTH_HORIZON_ALIGNED": ("horizon_value.py", "Selects the horizon-aligned EV revenue growth G12 = (NTM/TTM)^(12/(12+age_m)) for every EV/EBITDA ER12 central; False restores the unaligned ratio that overstated E[r] (median +4.1pp, 8 hurdle flips, Nov-2026)."),
+    "GUIDANCE_MARGIN_BOUNDS": ("issuer_freshness.py", "G4 margin sanity: a guided EBITDA margin outside (-50%, 80%) is INADMISSIBLE:G4."),
+    "GUIDANCE_SCALE_BOUNDS": ("issuer_freshness.py", "G4 scale/currency sanity on an extracted issuer guidance figure: revenue/EPS must be x0.5-2.0 of same-FY consensus or the row is INADMISSIBLE:G4 (cannot move an ER12 central)."),
+    "LAMBDA_SENSITIVITY": ("horizon_value.py", "Partial margin reversion used in the MANDATORY margin sensitivity of every EV/EBITDA ER12 case; a hurdle flip under it makes the case REVIEW_REQUIRED, which refuses or delays new capital (sensitivity only, never the central)."),
+    "MIN_COMPLETED_FY_MARGINS": ("horizon_value.py", "Below this many completed fiscal-year margins the mandatory margin sensitivity cannot be formed and the EV/EBITDA ER12 case is REVIEW_REQUIRED (refuses new capital until resolved)."),
+    "MRQ_LATER_DAYS": ("horizon_value.py", "info.mostRecentQuarter this many days past the TTM end means a LATER quarter is reported - the primary vintage signal (tolerates 52/53-week period-end conventions)."),
+    "NEXT_QUARTER_DAYS": ("horizon_value.py", "A report dated after the TTM end + 91 days covers a later period than the TTM (vintage test via report_dates, the optional second signal)."),
+    "ROUTE_DISAGREEMENT_REVIEW_PP": ("capital_decision_engine.py", "When the P/E and EV/EBITDA ER12 routes differ by more than 25pp the case is REVIEW_REQUIRED and resolves the route with evidence; it removed ACAD's provisional GBP 4,903.20 in the Dec parity (TB-2026-12-02-03)."),
+    "SHARE_XCHECK_TOL": ("horizon_value.py", "Cross-check tolerance between balance-sheet ordinary shares, get_shares_full and impliedSharesOutstanding; beyond it the share count is CONFLICTED and the EV route cannot produce a central (capital refused for the route)."),
+    "VINTAGE_GATE": ("horizon_value.py", "Rollback switch for the ISA-0930 trailing-vintage gate: a name whose provider TTM is a superseded vintage (a later quarter reported <= as_of) has its EV route STALE (new capital refused; held = carry, no ADD) or its EV cross-check flagged."),
+    "VINTAGE_GRACE_DAYS": ("horizon_value.py", "Days after a newer report before the trailing vintage reads STALE_TRAILING; 0 = the day the report is published (price and fundamentals on one vintage)."),
     "THEME_CAP_SLEEVE": ("concentration_control.py", "Post-trade exposure to one canonical theme as a fraction of the post-trade direct-stock sleeve; above it a new entry is CAP_CONSTRAINED or capped to headroom (ISA-0465, Raj 16-Sep-2026, DECLARED backstop)."),
+    # ISA-0709 (P10aa R12, 08-Dec-2026; Raj 08-Dec 'Approve the drafts as written', P10z decision pack s3): seven registered capital
+    #   thresholds brought into R12.3 scope - provenance as on file, Raj's falsifiers, review 2027-06-30, values unchanged.
+    "RHO_MAX_PAIRWISE_GATE": ("correlation_engine.py", "A2.1 admission gate (correlation_engine.admission): a candidate whose pairwise rho with any held sleeve name exceeds 0.70 is REPLACEMENT_ONLY - it may not enter as a net addition. Correlation evidence is not capital-qualified until ISA-0934 closes (12-Nov)."),
+    "RHO_SLEEVE_GATE": ("correlation_engine.py", "A2.1 admission gate (correlation_engine.admission): a candidate whose weighted rho to the sleeve exceeds 0.60 is REPLACEMENT_ONLY; an UNMEASURED candidate takes the A2.3 adverse default (>= 0.70) and so fails it. Correlation evidence is not capital-qualified until ISA-0934 closes."),
+    "RHO_REORDER_SE_MULTIPLE": ("deployment_sequencer.py", "P6.3 noise gate (ISA-0601): a same-band candidate is promoted ahead of the declared-first name only when its rho_sleeve gap exceeds this multiple of SE(rho); inside it the declared order stands (decides which name receives capital first)."),
+    "FLAG_FRACTION_OF_STARTER": ("risk_contribution.py", "V2.1 s8 REVIEW threshold: a HELD position whose risk weight is below 0.75 x STARTER is flagged for review (FLAG_CONSECUTIVE_RUNS runs); distinct from the entry floor (pair_entry_and_review_fractions_distinct)."),
+    "MIN_ENTRY_FRACTION_OF_STARTER": ("position_sizing.py", "Raj D16 new-entry floor (ISA-0470): below 0.80 x STARTER of NAV a position is not OPENED (position_sizing.min_entry_gbp; capital_destination executability) - the dated GBP 4,364-4,377 minimum entry."),
+    "PROBATION_TRAIL_PP": ("retention.py", "The -5pp trail-vs-VUAG margin used inside Raj's D19 trailing-result brake (retention.evaluate_ratchet, legs trail_pp / months_trailing / ex_largest): never gates alone - the brake fires only when the declared three-leg conjunction holds."),
+    # ISA-0495 (P10aa R13, 08-Dec-2026; Raj 08-Dec 'Approve triage as proposed' + 'Approve the drafts as written', P10aa decision pack
+    #   s2-s3): the capital-decision constants found by the threshold-coverage enumerator - provenance as on file, values unchanged.
+    "STRONG_MIN_CHANNELS": ("evidence_state.py", "Evidence state STRONG needs >= 4 confirming channels (clean spec s6/A16, Raj D12-D13): STRONG/EARNED_MAX set the sizing rung a position may be funded to (STATE_TO_RUNG)."),
+    "STRONG_MIN_RUNS": ("evidence_state.py", "STRONG must persist >= 2 consecutive runs (persistence counter, Raj D12-D13) before the higher sizing rung is available."),
+    "CONFIRMED_MIN_CHANNELS": ("evidence_state.py", "CONFIRMED needs >= 2 confirming channels (two-family rule D12): below it the name stays at the lower evidence rung (smaller funded size)."),
+    "CONFIRMED_MIN_FAMILIES": ("evidence_state.py", "CONFIRMED needs channels from >= 2 distinct families (Raj D12 taxonomy): one family confirming twice is not confirmation - sets the funded rung."),
+    "EARNED_MAX_MIN_DAYS": ("evidence_state.py", "EARNED_MAX (the largest sizing rung) needs >= 182 days held plus STRONG persistence and one post-entry earnings event survived."),
+    "UNMEASURED_ESCALATION_RUNS": ("evidence_state.py", "Consecutive coverage-gate failures after which an UNMEASURED (frozen, no new capital) position escalates to the REVERSED treatment (challenger comparison; SELL/REPLACE or trim to STARTER) - Raj D13."),
+    "NS_FLOOR": ("t1_gates.py", "Removal floor of the step9 main-tier assignment: a name below NS 60 is tiered T3 and the capital decision engine records the NS_FLOOR quality reason against it (admission refused)."),
+    "RATCHET_FLOOR_PCT": ("retention.py", "Floor of the s3 step-down ratchet: when the D19 brake fires, the sleeve ceiling steps down one 5% multiple but never below 10% - bounds how far the brake can shrink stock capital."),
+    "PROBATION_MONTHS": ("retention.py", "D19 leg (b) window: the trailing-result brake reads the last 12 measured months (bound_n of the conjunction verified by framework_integrity)."),
+    "PROBATION_MIN_TRAILING_MONTHS": ("retention.py", "D19 leg (b): the sleeve must trail VUAG in >= 9 of the 12 months for the brake to fire (null false-fire bound 0.073)."),
+    "PROBATION_MIN_POSITIONS": ("retention.py", "D19 eligibility: the brake is evaluated only with >= 3 open direct-stock positions (a sleeve too small to measure does not ratchet)."),
+    "FLAG_CONSECUTIVE_RUNS": ("risk_contribution.py", "V2.1 s8: a held position must sit below FLAG_FRACTION_OF_STARTER for 2 consecutive runs before it is FLAGGED for review."),
+    "sleeve_ceiling": ("target_weights.json", "Raj D1 11-Oct-2026 (ISA-0858): 30% of NAV is the HARD ceiling for new stock capital (JSON home) - at or above it new stock capital is 0 (sell-to-buy only); read by new_capital_control and applied by funding_waterfall."),
+    "sleeve_priority_ceiling": ("target_weights.json", "Raj D1/D4 11-Oct-2026 (ISA-0858): below 25% of NAV qualifying stocks take first call on deployable capital and fund trims may fund them (JSON home); funding_waterfall's priority band."),
+    "max_single_fund_pct": ("target_weights.json", "Approved per-fund concentration limit (target_weights.json thresholds, JSON home): capital_destination caps every fund allocation at min(12.5% of the ISA, the fund's declared band_high) - new money cannot take a fund above it."),
 }
+
+# ⚑ ISA-0709 (P10aa R12): JSON HOMES. A CAPITAL_GATING constant whose home is a .json policy file names its key path here; scan(),
+#   analysis_acceptance (pval: anchors) and release_gate (parameter_contract diff) read the value through json_value_repr - ONE home
+#   for "what is this JSON parameter's assigned value", so a JSON value change is seen exactly as an AST value change is.
+JSON_HOMES = {
+    "max_single_fund_pct": ("thresholds", "max_single_fund_pct"),
+    "sleeve_ceiling": ("stock_sleeve", "sleeve_ceiling"),                     # ISA-0495 (P10aa R13)
+    "sleeve_priority_ceiling": ("stock_sleeve", "sleeve_priority_ceiling"),   # ISA-0495 (P10aa R13)
+}
+
+
+def json_home_value(path, keys) -> tuple:
+    """(found, value) for the key path `keys` in the JSON file at `path`; (False, None) when unreadable or absent."""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return (False, None)
+    if not keys:
+        return (False, None)
+    for k in keys:
+        if not isinstance(d, dict) or k not in d:
+            return (False, None)
+        d = d[k]
+    return (True, d)
+
+
+def json_value_repr(path, keys) -> Optional[str]:
+    """Canonical text of a JSON-home parameter's value (sorted keys) or None when it is not assigned."""
+    found, v = json_home_value(path, keys)
+    return json.dumps(v, sort_keys=True) if found else None
+
+
+def _json_key_line(path: Path, key: str) -> int:
+    for i, ln in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if re.search(r'"%s"\s*:' % re.escape(key), ln):
+            return i
+    return 0
 
 # Provenance is recognised ONLY in these forms. A trailing comment is where this framework
 # actually records its reasons, so it counts - but the SHAPE is declared, never guessed.
@@ -161,6 +244,17 @@ def scan(root=None) -> dict:
         p = root / module
         if not p.exists():
             missing.append(f"{name}: {module} not on disk")
+            continue
+        if module.endswith(".json"):
+            # ISA-0709: JSON home - the key path is DECLARED (JSON_HOMES), never searched for; JSON carries no comments, so
+            # provenance lives only in the declaration (has_provenance False here is the honest reading of the file itself).
+            keys = JSON_HOMES.get(name)
+            if not keys or not json_home_value(p, keys)[0]:
+                missing.append(f"{name}: declared capital-gating but {'.'.join(keys or ('<no JSON_HOMES key path>',))} "
+                               f"is not assigned in {module}")
+                continue
+            found[name] = {"module": module, "line": _json_key_line(p, keys[-1]), "why_it_gates_capital": why,
+                           "comment": "", "provenance_marks": [], "has_provenance": False}
             continue
         if module not in cache:
             cache[module] = _assignments(p)
@@ -561,7 +655,12 @@ def form_errors(today=None, root=None, read_item=None, analysis_currency=None) -
                 except Exception as exc:                                # noqa: BLE001
                     errs.append("R12.3: %s ANALYSED but analysis currency unreadable (%s)" % (name, exc))
                     continue
-            cur = analysis_currency(disp.get("analysis_id"), disp.get("fingerprint"))
+            # ⚑ ISA-1037 (P10z R11, 08-Dec-2026): currency AT `today` - verify(today=2027-01-02) read [] while the form AA
+            #   behind RISK_APPETITE expired 2026-12-31, because this call used the real clock. 2-arg fixtures still work.
+            try:
+                cur = analysis_currency(disp.get("analysis_id"), disp.get("fingerprint"), today=today.isoformat())
+            except TypeError:
+                cur = analysis_currency(disp.get("analysis_id"), disp.get("fingerprint"))
             if cur.get("state") != "CURRENT":
                 errs.append("R12.3: %s form is ANALYSED on %s, which is %s - %s"
                             % (name, disp.get("analysis_id"), cur.get("state"), cur.get("why")))
@@ -584,6 +683,31 @@ def form_errors(today=None, root=None, read_item=None, analysis_currency=None) -
             errs.append("R12.3: %s has no form_disposition (ANALYSED with a current analysis, or REVIEW_PENDING "
                         "with an owner and a due date)" % name)
     return errs
+
+
+def upcoming_form_expiries(today=None, days: int = 35, root=None) -> list:
+    """ISA-1037 (P10z R11): [(constant, analysis_id, revalidate_by)] for ANALYSED forms whose CURRENT receipt expires within
+    `days` of `today` - the advance warning that a form AA is about to turn the census RED (never itself a failure)."""
+    from datetime import date as _d, timedelta as _td
+    today = today or _d.fromisoformat(R._today())
+    try:
+        import analysis_acceptance as _aa
+    except Exception:                                                   # noqa: BLE001
+        return []
+    out, seen = [], {}
+    for name, d in sorted(_declarations(root).items()):
+        disp = d.get("form_disposition") or {}
+        if disp.get("state") != "ANALYSED" or name not in CAPITAL_GATING:
+            continue
+        aid = disp.get("analysis_id")
+        if aid not in seen:
+            recs = [r for r in _aa.analysis_receipts(analysis_id=aid) if r.get("state") == "ACCEPTED"]
+            r = sorted(recs, key=lambda x: (x.get("as_of") or "", x.get("id") or ""))[-1] if recs else {}
+            seen[aid] = r.get("revalidate_by")
+        rb = seen[aid]
+        if rb and today.isoformat() <= str(rb) <= (today + _td(days=days)).isoformat():
+            out.append((name, aid, rb))
+    return out
 
 
 def verify(today=None, root=None) -> list:
@@ -627,6 +751,24 @@ def selftest(verbose=True) -> int:
         if not cond:
             raise AssertionError(msg)
 
+    # ISA-1037 (P10z R11) MUST-FIRE: form_errors hands `today` to analysis_currency
+    _seen = []
+    def _cur(aid, fp=None, today=None):
+        _seen.append(today)
+        return {"state": "STALE" if (today or "") > "2026-12-31" else "CURRENT", "why": "fixture"}
+    _d0 = {"X": {"parameter_form": "STATIC", "form_disposition": {"state": "ANALYSED", "analysis_id": "A", "fingerprint": "f"}}}
+    _sv = dict(CAPITAL_GATING); _sd = globals()["_declarations"]
+    try:
+        CAPITAL_GATING.clear(); CAPITAL_GATING["X"] = ("m.py", "x")
+        globals()["_declarations"] = lambda root=None: _d0
+        from datetime import date as _dd37
+        _e = form_errors(today=_dd37(2027, 1, 2), analysis_currency=_cur)
+        ok(any("STALE" in x for x in _e) and _seen and _seen[-1] == "2027-01-02",
+           "ISA-1037 MUST-FIRE: form_errors must read currency AT the injected date (%r, %r)" % (_e, _seen))
+        _e2 = form_errors(today=_dd37(2026, 12, 8), analysis_currency=_cur)
+        ok(not any("STALE" in x for x in _e2), "ISA-1037 NEGATIVE CONTROL: before expiry the same form is current")
+    finally:
+        CAPITAL_GATING.clear(); CAPITAL_GATING.update(_sv); globals()["_declarations"] = _sd
     tmp = Path(tempfile.mkdtemp(prefix="isa_ratl_"))
     (tmp / "scoring_config.py").write_text(
         "# WP-M (29-Jul-26): re-weighted after the momentum backtest, see D-24\n"
@@ -701,6 +843,34 @@ def selftest(verbose=True) -> int:
         CAPITAL_GATING.clear()
         CAPITAL_GATING.update(saved)
     shutil.rmtree(tmp, ignore_errors=True)
+    # ── ISA-0709 (P10aa R12): JSON-home constants ────────────────────────────────────────────
+    tj = Path(tempfile.mkdtemp(prefix="isa_ratl_json_"))
+    (tj / "tw.json").write_text(json.dumps({"thresholds": {"cap_x": 0.125, "other": 1}}, indent=1), encoding="utf-8")
+    _sv2, _sj = dict(CAPITAL_GATING), dict(JSON_HOMES)
+    try:
+        CAPITAL_GATING.clear(); CAPITAL_GATING["cap_x"] = ("tw.json", "per-fund cap")
+        JSON_HOMES.clear(); JSON_HOMES["cap_x"] = ("thresholds", "cap_x")
+        _r = scan(tj)
+        ok(_r["total"] == 1 and not _r["unresolved"] and _r["constants"]["cap_x"]["line"] == 3,
+           "ISA-0709 NEGATIVE CONTROL: a declared JSON-home constant is found at its key line (%r)" % _r)
+        JSON_HOMES["cap_x"] = ("thresholds", "absent_key")
+        ok(scan(tj)["unresolved"], "ISA-0709 MUST-FIRE: a JSON-home key path that is not assigned is UNRESOLVED (refuses seed)")
+        JSON_HOMES.pop("cap_x")
+        ok(scan(tj)["unresolved"], "ISA-0709 MUST-FIRE: a JSON home with no declared key path is UNRESOLVED (never searched for)")
+        _a = json_value_repr(tj / "tw.json", ("thresholds", "cap_x"))
+        (tj / "tw.json").write_text(json.dumps({"thresholds": {"cap_x": 0.125, "other": 2}}, indent=1), encoding="utf-8")
+        ok(json_value_repr(tj / "tw.json", ("thresholds", "cap_x")) == _a == "0.125",
+           "ISA-0709 NEGATIVE CONTROL: an unrelated key change leaves the JSON parameter's value text unchanged")
+        (tj / "tw.json").write_text(json.dumps({"thresholds": {"cap_x": 0.15, "other": 2}}, indent=1), encoding="utf-8")
+        ok(json_value_repr(tj / "tw.json", ("thresholds", "cap_x")) != _a,
+           "ISA-0709 MUST-FIRE: a JSON value change changes the parameter's value text")
+        ok(json_value_repr(tj / "tw.json", ("thresholds", "nope")) is None, "ISA-0709: an absent key reads None, never a default")
+    finally:
+        CAPITAL_GATING.clear(); CAPITAL_GATING.update(_sv2); JSON_HOMES.clear(); JSON_HOMES.update(_sj)
+        shutil.rmtree(tj, ignore_errors=True)
+    ok(all(CAPITAL_GATING[k][0].endswith(".json") for k in JSON_HOMES) and
+       all(k in JSON_HOMES for k, v in CAPITAL_GATING.items() if v[0].endswith(".json")),
+       "ISA-0709: every JSON-home CAPITAL_GATING row declares its key path and every key path names a JSON-home row")
     # ── ISA-0777: an interim is valid only when OWNED by a live item and explicitly not a revalidation
     _ip = {"interim_policy": {"state": INTERIM_STATE, "authorised_by": "Raj", "authorised_on": "2026-09-30",
                               "owner_item": "ISA-X", "is_revalidation": False}}

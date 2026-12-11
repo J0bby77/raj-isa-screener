@@ -196,12 +196,16 @@ def _load_sleeve(nav_dir: Path, universe: dict, held_only=True, portfolio=None):
             _by = {}
             for _d, _v in _joined:
                 _by[_d.isoformat()[:7]] = _v
-            s = _stats([(k, _by[k]) for k in sorted(_by)])
+            _ser = [(k, _by[k]) for k in sorted(_by)]
         else:
-            s = _stats(_monthly_series(path))
+            _ser = _monthly_series(path)
+        s = _stats(_ser)
         if s is None:
             unmatched.append(sedol)
             continue
+        # ISA-0831 T4 (P10z R10, 08-Dec-2026): the month-end series the stats came from, for the SAME-WINDOW reference
+        #   (regime_coverage) and the split-half ratio blocks (evidence_dispersion). Private: rows are never serialized.
+        s["_monthly"] = list(_ser)
         if _spl.get("state") != "NOT_DECLARED":
             s["history_splice"] = {k: _spl.get(k) for k in ("state", "join", "predecessor_isin", "from", "why")}
         s["sedol"] = sedol
@@ -231,7 +235,13 @@ def evidence_dispersion(rows: dict) -> dict:
     var_obs = st.pvariance(vals)
     mean_se2 = sum(s * s for s in ses) / len(ses)
     ratio = var_obs / mean_se2 if mean_se2 else None
-    admissible = bool(ratio is not None and ratio >= SN_RATIO_ADMISSIBLE)
+    # ⚑ ISA-0831 T4 (P10z R10, 08-Dec-2026; 12-Nov form row, Raj 08-Dec 'Uncertainty + no ordering on ratio alone'): the
+    #   MEASURED ratio and its uncertainty are published SEPARATELY from the declared cutoff, and crossing the cutoff never
+    #   licenses ordering by itself - trailing return stays veto/diagnostic unless its use in ranking is independently
+    #   supported (none is declared). Measured 08-Dec on the real NAV cache: 0.27 (Sep 0.56), split-half 1.15 vs 0.78.
+    above = bool(ratio is not None and ratio >= SN_RATIO_ADMISSIBLE)
+    admissible = False
+    unc = _ratio_uncertainty(rows)
     return {
         "state": "MEASURED",
         "n_funds": len(vals),
@@ -242,18 +252,56 @@ def evidence_dispersion(rows: dict) -> dict:
         "var_true_dispersion_implied": round(var_obs - mean_se2, 3),
         "signal_noise_variance_ratio": round(ratio, 4) if ratio else None,
         "threshold": SN_RATIO_ADMISSIBLE,
+        "ratio_uncertainty": unc,
+        "ratio_above_cutoff": above,
+        "independent_ordering_support": "NONE_DECLARED",
         "ordering_admissible": admissible,
-        "verdict": ("TRAILING_RETURN_MAY_ORDER" if admissible else "TRAILING_RETURN_VETO_ONLY"),
+        "verdict": ("RATIO_ABOVE_CUTOFF_NOT_INDEPENDENTLY_SUPPORTED" if above else "TRAILING_RETURN_VETO_ONLY"),
         "interpretation": (
             "The cross-sectional spread in realised returns is smaller than the error in "
             "measuring them; implied true dispersion is negative. The data cannot reject "
             "'every fund has the same expected return', so trailing return may exclude a "
             "destination but may never order one."
-            if not admissible else
-            "Signal variance exceeds estimation variance; ordering is admissible."),
+            if not above else
+            "Signal variance exceeds estimation variance on this window, but the ratio alone does not license "
+            "ordering (12-Nov row): trailing return stays veto/diagnostic until its ranking use is independently "
+            "supported (rank flips vs no-trailing and zero-skill baselines with outcomes)."),
         "corroborates": ["ISA-0153 (D-18) rho~0", "ISA-0351 (L-1) alpha rank -0.482"],
         "as_of": _today(),
     }
+
+
+def _ratio_uncertainty(rows: dict) -> dict:
+    """ISA-0831 T4 (P10z R10): uncertainty of the signal/noise ratio, kept apart from the cutoff. Leave-one-fund-out
+    jackknife range over the stats, and the ratio on the first and second half of each fund's own month-end series
+    (overlap blocks; a fund too short for a half is skipped). UNMEASURED parts are named, never zero (R4.1)."""
+    R = list(rows.values())
+
+    def _r(rs):
+        if len(rs) < 3:
+            return None
+        se2 = sum(x["se_ann_pp"] ** 2 for x in rs) / len(rs)
+        return (st.pvariance([x["ann_return_pct"] for x in rs]) / se2) if se2 else None
+    jk = [v for v in (_r(R[:i] + R[i + 1:]) for i in range(len(R))) if v is not None]
+    halves = {}
+    for nm, h in (("first_half", 0), ("second_half", 1)):
+        hs = []
+        for x in R:
+            ser = x.get("_monthly") or []
+            if len(ser) < 2 * MIN_MONTHS_FOR_STATS:
+                continue
+            n = len(ser) // 2
+            y = _stats(ser[:n + 1] if h == 0 else ser[n:])
+            if y:
+                hs.append(y)
+        v = _r(hs)
+        halves[nm] = ({"state": "MEASURED", "ratio": round(v, 4), "n_funds": len(hs)} if v is not None else
+                      {"state": "UNMEASURED", "n_funds": len(hs), "why": "fewer than 3 funds with a full half-window"})
+    sides = [hv["ratio"] >= SN_RATIO_ADMISSIBLE for hv in halves.values() if hv["state"] == "MEASURED"]
+    return {"jackknife_min": round(min(jk), 4) if jk else None, "jackknife_max": round(max(jk), 4) if jk else None,
+            "n_jackknife": len(jk), "split_half": halves,
+            "blocks_agree_on_cutoff_side": (len(set(sides)) == 1) if len(sides) == 2 else None,
+            "basis": "leave-one-fund-out jackknife + first/second half of each fund's own month-end series (12-Nov row)"}
 
 
 def precision_ladder(rows: dict) -> list:
@@ -275,37 +323,90 @@ def precision_ladder(rows: dict) -> list:
 # ══════════════════════════════════════════════════════════════════════════════════════════════
 # §2  EVIDENCE REFUSAL — regime coverage, not months     (ISA-0154 / D-19, ISA-0151 / D-16)
 # ══════════════════════════════════════════════════════════════════════════════════════════════
+def _mdd_pct(series) -> float:
+    pk, m = None, 0.0
+    for _, px in series:
+        pk = px if pk is None else max(pk, px)
+        if pk:
+            m = min(m, px / pk - 1.0)
+    return m * 100.0
+
+
+def same_window_reference(rows: dict, sedol: str):
+    """ISA-0831 T4 (P10z R10): median max drawdown of the OTHER held funds measured over THIS fund's own window
+    [first, last] - how stressed the market was while this record was being written. None (UNMEASURED) when the fund or
+    fewer than 2 peers carry a month-end series with >= MIN_MONTHS_FOR_STATS points inside the window."""
+    r = rows.get(sedol) or {}
+    if not r.get("_monthly"):
+        return None, 0
+    a, b = r.get("first"), r.get("last")
+    peers = []
+    for t, q in rows.items():
+        if t == sedol or not q.get("_monthly"):
+            continue
+        w = [(k, px) for k, px in q["_monthly"] if a <= k <= b]
+        if len(w) >= MIN_MONTHS_FOR_STATS:
+            peers.append(_mdd_pct(w))
+    if len(peers) < 2:
+        return None, len(peers)
+    return st.median(peers), len(peers)
+
+
 def regime_coverage(rows: dict, multiplier: float = None) -> dict:
     """A destination must have LIVED THROUGH a drawdown at least `multiplier` x the sleeve median.
 
     R4.3 — this BLOCKS. A fund that fails is refused as a destination for new capital; it is not
     scored low, and it is not sold. Unmeasurable and bad are opposite facts.
+
+    ⚑ ISA-0831 T4 (P10z R10, 08-Dec-2026; 12-Nov form row, Raj 08-Dec 'Restrict-only hybrid'): HYBRID screen = the fixed
+    declared conservative multiplier applied to (1) the measured pooled sleeve median (FUND limb, unchanged) and (2) a
+    measured SAME-WINDOW reference (WINDOW limb: the peers' median drawdown over this fund's own window must itself reach
+    the floor, else the record was written in a market that never asked the question). A history-COVERAGE screen only -
+    never evidence that a fund will repeat past resilience. Restrict-only: the window limb can only add refusals; an
+    UNMEASURED window reference leaves the fund-limb verdict standing and is named.
     """
     m = REGIME_COVERAGE_MULTIPLIER if multiplier is None else multiplier
     if not rows:
         return {"state": "UNKNOWN", "reason": "no measurable funds"}
     med = st.median([r["max_drawdown_pct"] for r in rows.values()])
     floor = med * m                                    # both negative; floor is shallower
+    swr = {sd: same_window_reference(rows, sd) for sd in rows}
     verdicts = {}
     for sedol, r in rows.items():
-        passed = r["max_drawdown_pct"] <= floor
+        fund_ok = r["max_drawdown_pct"] <= floor
+        ref, n_ref = swr[sedol]
+        win = ("UNMEASURED" if ref is None else ("PASS" if ref <= floor else "REFUSED"))
+        if not fund_ok:
+            verdict = "REFUSED_UNTESTED_BY_A_CYCLE"
+            reason = (f"deepest drawdown in {r['n_months']} months is "
+                      f"{r['max_drawdown_pct']:.1f}%, shallower than the {floor:.1f}% floor "
+                      f"({m:.0%} of the sleeve median {med:.1f}%); the record has never been "
+                      f"asked the question the ownership floor asks")
+        elif win == "REFUSED":
+            verdict = "REFUSED_WINDOW_UNSTRESSED"
+            reason = (f"the peers' median drawdown over this fund's own window {r.get('first')}..{r.get('last')} is "
+                      f"{ref:.1f}%, shallower than the {floor:.1f}% floor ({m:.0%} of the sleeve median {med:.1f}%): "
+                      f"the record was written in a market that never reached the stress the floor asks about")
+        else:
+            verdict, reason = "ELIGIBLE", None
         verdicts[sedol] = {
             "name": r["name"], "n_months": r["n_months"],
             "max_drawdown_pct": round(r["max_drawdown_pct"], 2),
             "drawdown_trough": r["drawdown_trough"],
             "floor_pct": round(floor, 2),
-            "verdict": "ELIGIBLE" if passed else "REFUSED_UNTESTED_BY_A_CYCLE",
-            "reason": (None if passed else
-                       f"deepest drawdown in {r['n_months']} months is "
-                       f"{r['max_drawdown_pct']:.1f}%, shallower than the {floor:.1f}% floor "
-                       f"({m:.0%} of the sleeve median {med:.1f}%); the record has never been "
-                       f"asked the question the ownership floor asks"),
+            "same_window_reference_pct": (round(ref, 2) if ref is not None else None),
+            "same_window_reference_n": n_ref,
+            "fund_to_window_ratio": (round(r["max_drawdown_pct"] / ref, 3) if ref else None),
+            "window_limb": win,
+            "verdict": verdict,
+            "reason": reason,
         }
-    # robustness grid — ISA-0335's lesson: publish how much of the verdict is the constant
+    # robustness grid — ISA-0335's lesson: publish how much of the verdict is the constant (both limbs)
     grid = []
     for g in REGIME_COVERAGE_GRID:
         f = med * g
-        refused = sorted(s for s, r in rows.items() if r["max_drawdown_pct"] > f)
+        refused = sorted(s for s, r in rows.items()
+                         if r["max_drawdown_pct"] > f or (swr[s][0] is not None and swr[s][0] > f))
         grid.append({"multiplier": g, "floor_pct": round(f, 2), "refused": refused,
                      "n_refused": len(refused)})
     always = set(grid[0]["refused"])
@@ -313,6 +414,10 @@ def regime_coverage(rows: dict, multiplier: float = None) -> dict:
         always &= set(g["refused"])
     return {"state": "MEASURED", "sleeve_median_max_drawdown_pct": round(med, 2),
             "multiplier": m, "floor_pct": round(floor, 2), "verdicts": verdicts,
+            "form": ("HYBRID (ISA-0831 T4): declared fixed multiplier x measured pooled sleeve median (fund limb) + "
+                     "measured same-window reference (window-coverage limb); a history-coverage screen, never evidence "
+                     "a fund will repeat past resilience"),
+            "window_limb_unmeasured": sorted(sd for sd, v in verdicts.items() if v["window_limb"] == "UNMEASURED"),
             "robustness_grid": grid, "refused_at_every_grid_point": sorted(always),
             "robust": bool(always), "as_of": _today()}
 
@@ -4607,6 +4712,7 @@ def summary_for_run_context(doc: dict) -> dict:
 def judgement_pass(month_label: str, here=None, run_context_path=None, conviction_path=None,
                    _build=None, _receipt_verification=None, _authority=None) -> dict:
     import hashlib
+    _fi_mark("capital_destination", "judgement_pass")              # ISA-0969 (P10w): review-session producer
     here = Path(here or HERE)
     rc_path = Path(run_context_path or here / ("run_context_%s.json" % month_label))
     cv_path = Path(conviction_path or here / ("step9_conviction_%s.json" % month_label))
@@ -4766,9 +4872,15 @@ def _selftest(verbose=True) -> int:
        and (_rv19.get("max_drawdown_pct") or 0) <= d["regime_coverage"]["floor_pct"])
     ck("ISA-0919: Ranmore is no longer refused at ANY multiplier-grid point (its trough is measured, not borderline)",
        "BR2Q8G6" not in d["regime_coverage"]["refused_at_every_grid_point"])
-    ck("no fund with a full-cycle record is refused",
-       all(d["regime_coverage"]["verdicts"][s]["max_drawdown_pct"]
-           > d["regime_coverage"]["floor_pct"] for s in d["eligibility"]["refused"]))
+    ck("no fund with a full-cycle record in a stressed window is refused (ISA-0831 T4: either limb names the refusal)",
+       all((d["regime_coverage"]["verdicts"][s]["max_drawdown_pct"] > d["regime_coverage"]["floor_pct"])
+           or d["regime_coverage"]["verdicts"][s]["window_limb"] == "REFUSED" for s in d["eligibility"]["refused"]))
+    ck("ISA-0831 T4: every live verdict carries a same-window reference or names it UNMEASURED",
+       all(("same_window_reference_pct" in v and v["window_limb"] in ("PASS", "REFUSED", "UNMEASURED"))
+           for v in d["regime_coverage"]["verdicts"].values()))
+    ck("ISA-0831 T4: live SN ratio is published with its uncertainty and never licenses ordering",
+       d["evidence"]["ordering_admissible"] is False and isinstance(d["evidence"].get("ratio_uncertainty"), dict)
+       and d["evidence"]["ratio_uncertainty"].get("n_jackknife", 0) >= 2)
     ck("P1 positive control: allocation invariant to trailing return",
        d["verification"]["parity"]["trailing_return_invariant"])
     ck("P1 negative control: allocation DOES move with bucket ceilings",
@@ -5097,6 +5209,54 @@ def _selftest(verbose=True) -> int:
     # R4.3 negative control: an empty sleeve BLOCKS, never PASSes
     ck("empty sleeve returns UNKNOWN and blocks", evidence_dispersion({})["state"] == "UNKNOWN")
     ck("regime_coverage on empty sleeve blocks", regime_coverage({})["state"] == "UNKNOWN")
+    # ── ISA-0831 T4 (P10z R10): hybrid window limb + SN uncertainty — MUST-FIRE / NEGATIVE ──────────
+    def _ser_t4(start_y, end_y, crash=None, dip=None):
+        out, px = [], 100.0
+        for y in range(start_y, end_y + 1):
+            for mo in range(1, 13):
+                k = "%04d-%02d" % (y, mo)
+                px *= 1.005
+                if crash and k == crash[0]:
+                    px *= (1.0 + crash[1])
+                if crash and k == crash[2]:
+                    px /= (1.0 + crash[1])
+                if dip and k == dip[0]:
+                    px *= (1.0 + dip[1])
+                if dip and k == dip[2]:
+                    px /= (1.0 + dip[1])
+                out.append((k, px))
+        return out
+
+    def _row_t4(nm, ser):
+        x = _stats(ser)
+        x.update({"name": nm, "bucket": "T", "sedol": nm, "_monthly": ser})
+        return x
+    _rows_t4 = {"P1": _row_t4("P1", _ser_t4(2016, 2026, crash=("2020-03", -0.30, "2020-09"))),
+                "P2": _row_t4("P2", _ser_t4(2016, 2026, crash=("2020-03", -0.30, "2020-09"))),
+                "P3": _row_t4("P3", _ser_t4(2016, 2026, crash=("2020-03", -0.30, "2020-09"))),
+                "A": _row_t4("A", _ser_t4(2021, 2026, dip=("2023-06", -0.20, "2023-12"))),
+                "B": _row_t4("B", _ser_t4(2016, 2026, crash=("2020-03", -0.20, "2020-09")))}
+    _rc_t4 = regime_coverage(_rows_t4)
+    ck("ISA-0831 T4 MUST-FIRE: a fund that clears the pooled floor only inside an unstressed window is REFUSED_WINDOW_UNSTRESSED",
+       _rc_t4["verdicts"]["A"]["verdict"] == "REFUSED_WINDOW_UNSTRESSED"
+       and _rc_t4["verdicts"]["A"]["max_drawdown_pct"] <= _rc_t4["floor_pct"])
+    ck("ISA-0831 T4 NEGATIVE: the same own drawdown over a window that saw the stress stays ELIGIBLE",
+       _rc_t4["verdicts"]["B"]["verdict"] == "ELIGIBLE" and _rc_t4["verdicts"]["B"]["window_limb"] == "PASS")
+    _rows_nm = {k: {kk: vv for kk, vv in v.items() if kk != "_monthly"} for k, v in _rows_t4.items()}
+    _rc_nm = regime_coverage(_rows_nm)
+    ck("ISA-0831 T4 NEGATIVE (restrict-only): with no series the window limb is UNMEASURED by name and the fund-limb verdict stands",
+       _rc_nm["verdicts"]["A"]["verdict"] == "ELIGIBLE" and "A" in _rc_nm["window_limb_unmeasured"])
+    _hi = {"F%d" % i: {"ann_return_pct": float(v), "se_ann_pp": 1.0, "name": "F%d" % i}
+           for i, v in enumerate((2, 6, 10, 14, 18))}
+    _ev_hi = evidence_dispersion(_hi)
+    ck("ISA-0831 T4 MUST-FIRE: a ratio above the cutoff reads NOT_INDEPENDENTLY_SUPPORTED and never sets ordering_admissible",
+       _ev_hi["ratio_above_cutoff"] is True and _ev_hi["ordering_admissible"] is False
+       and _ev_hi["verdict"] == "RATIO_ABOVE_CUTOFF_NOT_INDEPENDENTLY_SUPPORTED")
+    _lo = {k: dict(v, se_ann_pp=20.0) for k, v in _hi.items()}
+    _ev_lo = evidence_dispersion(_lo)
+    ck("ISA-0831 T4 NEGATIVE: a ratio below the cutoff stays VETO_ONLY; split-half named UNMEASURED without series",
+       _ev_lo["verdict"] == "TRAILING_RETURN_VETO_ONLY"
+       and _ev_lo["ratio_uncertainty"]["split_half"]["first_half"]["state"] == "UNMEASURED")
     # ── ISA-0728 (M08) — typed fund eligibility states ──────────────────────────────────
     _fe = fund_eligibility_states({"state": "MEASURED"}, ["F_NONAV"], {"F_OK"}, {"F_BAD": {}})
     ck("MUST-FIRE ISA-0728: a held fund with no evidence is UNKNOWN by name, not silently absent",
@@ -5384,13 +5544,31 @@ def _selftest(verbose=True) -> int:
     return 1 if fails else 0
 
 
+def _judgement_pass_cli(argv=None) -> int:
+    """Step-10 `capital_destination.py --judgement-pass <mmm_yyyy>` (review session). ISA-0969 (P10w): a LIVE_ENTRYPOINT;
+    flushes the execution ledger on every exit, bound to the open review receipt (framework_integrity.flush_review_cli)."""
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        _mo = argv[argv.index("--judgement-pass") + 1]
+        _r = judgement_pass(_mo)
+        print(json.dumps({k: _r[k] for k in ("scope_state", "counts", "refused_capital",
+                                              "rerouted", "plan_source")}, indent=2))
+        return 1 if _r["blocking"] else 0
+    finally:
+        try:
+            import framework_integrity as _fi_rv
+
+            def _rd():
+                import task_authority as _ta_rv
+                return _ta_rv.read_ledger(str(HERE))
+            _fi_rv.flush_review_cli(_rd)
+        except Exception as exc:                                        # noqa: BLE001
+            print("EXECUTION_LEDGER FLUSH_FAILED - %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+
+
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         sys.exit(_selftest())
     if "--judgement-pass" in sys.argv:
-        _mo = sys.argv[sys.argv.index("--judgement-pass") + 1]
-        _r = judgement_pass(_mo)
-        print(json.dumps({k: _r[k] for k in ("scope_state", "counts", "refused_capital",
-                                              "rerouted", "plan_source")}, indent=2))
-        sys.exit(1 if _r["blocking"] else 0)
+        sys.exit(_judgement_pass_cli())
     print(json.dumps(build(), indent=2))

@@ -37,7 +37,13 @@
     "null_p": 0.5,
     "declared_by": "Raj D19 27-Aug-2026 (three-leg conjunction), built retention.evaluate_ratchet 29-Aug-2026",
     "basis": "ISA-0458 (25-Sep-2026): this leg never gates alone; framework_integrity judges the conjunction, verified against retention.PROBATION_LEGS"
-   }
+   },
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30"
   },
   {
    "name": "RHO_MAX_PAIRWISE_GATE",
@@ -53,7 +59,13 @@
    "gbp_exposure": 1563.21,
    "register_item": "ISA-0709",
    "basis_class": "DECLARED_POLICY",
-   "authority_trace": "ISA_V2_1_BUILD_SPEC_CLEAN_23Aug2026.md A2.1 (rho_max_pairwise > 0.70 -> REPLACEMENT_ONLY)"
+   "authority_trace": "ISA_V2_1_BUILD_SPEC_CLEAN_23Aug2026.md A2.1 (rho_max_pairwise > 0.70 -> REPLACEMENT_ONLY)",
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30"
   },
   {
    "name": "RHO_SLEEVE_GATE",
@@ -69,7 +81,13 @@
    "gbp_exposure": 1563.21,
    "register_item": "ISA-0709",
    "basis_class": "DECLARED_POLICY",
-   "authority_trace": "ISA_V2_1_BUILD_SPEC_CLEAN_23Aug2026.md A2.1 (rho_sleeve > 0.60 -> REPLACEMENT_ONLY)"
+   "authority_trace": "ISA_V2_1_BUILD_SPEC_CLEAN_23Aug2026.md A2.1 (rho_sleeve > 0.60 -> REPLACEMENT_ONLY)",
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30"
   },
   {
    "name": "RHO_REORDER_SE_MULTIPLE",
@@ -86,7 +104,13 @@
    "register_item": "ISA-0709",
    "note": "⚑ P6.3, the self-critique of the 26-Aug design: it applied 'divide by the SD' to Raj's ratchet and not to its own sequencer. A sequencer that reorders on any rho difference resolves noise.",
    "basis_class": "DECLARED_POLICY",
-   "authority_trace": "P6.3 noise gate (ISA-0601), deployment_sequencer.py 'DECLARED'"
+   "authority_trace": "P6.3 noise gate (ISA-0601), deployment_sequencer.py 'DECLARED'",
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30"
   },
   {
    "name": "FLAG_FRACTION_OF_STARTER",
@@ -103,7 +127,13 @@
    "note": "REVIEW fraction — 'below this a held position is not carrying its risk share'. DELIBERATELY DISTINCT from MIN_ENTRY_FRACTION_OF_STARTER 0.80 (P4.4).",
    "basis_class": "DECLARED_POLICY",
    "register_item": "ISA-0709",
-   "authority_trace": "ISA_V2_1_BUILD_SPEC_CLEAN_23Aug2026.md §8: FLAG when risk_weight < 0.75 x 3.5% for 2 consecutive runs"
+   "authority_trace": "ISA_V2_1_BUILD_SPEC_CLEAN_23Aug2026.md §8: FLAG when risk_weight < 0.75 x 3.5% for 2 consecutive runs",
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30"
   },
   {
    "name": "MIN_ENTRY_FRACTION_OF_STARTER",
@@ -120,7 +150,13 @@
    "register_item": "ISA-0709",
    "note": "ENTRY floor — 'below this, do not open a position at all'. ⚑ A future session will read 0.75 and 0.80 as a duplicate and unify them, silently moving the entry floor.",
    "basis_class": "DECLARED_POLICY",
-   "authority_trace": "Raj D16, 26/27-Aug-2026 (ISA-0470): MIN_ENTRY = 0.80 x STARTER"
+   "authority_trace": "Raj D16, 26/27-Aug-2026 (ISA-0470): MIN_ENTRY = 0.80 x STARTER",
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30"
   },
   {
    "name": "ER_DEPLOY_FLOOR",
@@ -200,7 +236,7 @@
   },
   {
    "name": "max_single_fund_pct",
-   "value": null,
+   "value": 0.125,
    "units": "fraction_of_isa",
    "quantity_tested": "weight of one fund in the ISA",
    "sd_of_quantity": null,
@@ -212,8 +248,144 @@
    "gbp_exposure": 10702.06,
    "basis_class": "DECLARED_POLICY",
    "register_item": "ISA-0709",
-   "authority_trace": "target_weights.json thresholds.max_single_fund_pct = 0.125 (who/when not recorded)"
+   "authority_trace": "target_weights.json thresholds.max_single_fund_pct = 0.125 (who/when not recorded)",
+   "expected_fire_rate_band": {
+    "state": "REFUSED_FOR_POWER",
+    "decided": "Raj 08-Dec-2026 AskUserQuestion 'Approve the drafts as written' (P10z decision pack s3, ISA-0709)",
+    "why": "fire_rate_history is empty for this threshold - no fires exist to estimate an expected band from (R13.1 honest non-answer); revisit with the 2027-06-30 review or once >= 12 runs of fire history accumulate"
+   },
+   "provenance_bound": "P10aa R12 (08-Dec-2026, ISA-0709): R12.3 declaration in Dashboard/state/isa_rationale_declarations.json (rationale_ref = name), form STATIC ANALYSED on ISA-0709-PROVENANCE-T5-2026-12-08; review 2027-06-30",
+   "value_note": "08-Dec-2026 (P10aa): value recorded from target_weights.json thresholds (was null since seeding); the JSON file is the home"
   }
  ],
- "_rule_basis_class": "ISA-0695 (17-Sep-2026): basis_class DECLARED_POLICY (provenance from Dashboard/state/isa_rationale_declarations.json: who_set_it, source, what_would_falsify_it, revalidate_by - R12.3/R13.1) | EMPIRICAL (calibration {population, window, as_of, effective_n} + sd - R13.1 MEASURED/BACKTESTED) | DERIVED (derivation {formula, upstream_authority, boundary_test}). expected_fire_rate_band {low, high} per R15.2. The SD/t ratio is a diagnostic; 'R3.11' was never adopted."
+ "_rule_basis_class": "ISA-0695 (17-Sep-2026): basis_class DECLARED_POLICY (provenance from Dashboard/state/isa_rationale_declarations.json: who_set_it, source, what_would_falsify_it, revalidate_by - R12.3/R13.1) | EMPIRICAL (calibration {population, window, as_of, effective_n} + sd - R13.1 MEASURED/BACKTESTED) | DERIVED (derivation {formula, upstream_authority, boundary_test}). expected_fire_rate_band {low, high} per R15.2. The SD/t ratio is a diagnostic; 'R3.11' was never adopted.",
+ "_triage_rule": "ISA-0495 (P10aa R13, Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)): every constant framework_integrity.unregistered_gating_constants() finds compared in a capital-path module is a registered threshold row, an isa_rationale_ledger CAPITAL_GATING constant, or triaged here with a declared class (framework_integrity.TRIAGE_CLASSES) and reason; threshold_report.coverage FAILS on anything else.",
+ "triage": {
+  "TOL_GBP": {
+   "module": "capital_destination",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "R5.2 GBP 0.01 tolerance of a two-derivation agreement check (integrity assertion, not a decision)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "_PEARSON_MEMO_MAX": {
+   "module": "correlation_engine",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "size cap of an in-process correlation memo cache (performance only)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "EXACT_ENUMERATION_CAP": {
+   "module": "deployment_sequencer",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "method switch exact vs greedy enumeration above 5000 combinations; the method used is stated in the output",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "ATTEMPTS": {
+   "module": "stock_price_fetch",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "network retry count of the price fetch",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "SCHEMA_VERSION": {
+   "module": "stock_return_store",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "store schema version equality check",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "IDENTITY_TOL": {
+   "module": "stock_return_store",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "numerical tolerance of a data identity check (fails closed on breach)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "FX_RECIPROCAL_TOL": {
+   "module": "stock_return_store",
+   "class": "NOT_A_CAPITAL_THRESHOLD",
+   "reason": "numerical tolerance of the FX reciprocal integrity check (ISA-0934; fails closed)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "MATERIALITY_PCT_OF_SLEEVE": {
+   "module": "process_concentration",
+   "class": "REPORTING_ONLY",
+   "reason": "reporting threshold - the code states nothing here blocks a trade; sets what is reported as a decision owed",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "MATERIALITY_PP": {
+   "module": "strategic_allocation",
+   "class": "REPORTING_ONLY",
+   "reason": "reporting threshold - the code states it is NOT capital-gating; sets what is reported as needing a rationale",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "EARLY_WARNING_MONTHS": {
+   "module": "retention",
+   "class": "REPORTING_ONLY",
+   "reason": "leg-free 6-month early-warning reading, NON-GATING by construction",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "COVERAGE_TOL_PP": {
+   "module": "strategic_allocation",
+   "class": "REPORTING_ONLY",
+   "reason": "tolerance of the strategic-allocation coverage reconciliation (reported mismatch, not a trade gate)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "MIN_MONTHS_FOR_STATS": {
+   "module": "capital_destination",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "below 14 months no annualised statistic is emitted (R4.1) - the fund is UNMEASURED, never estimated",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "MIN_COMMON_MONTHS": {
+   "module": "concentration_clusters",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "below 24 common months a fund-pair correlation is not formed (UNMEASURED)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "M1_MIN_RUNS": {
+   "module": "risk_contribution",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "below 6 runs the M1 learning measure is not computed (INSUFFICIENT)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "M2_MIN_NAMES_PER_ARM": {
+   "module": "risk_contribution",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "below 3 names per arm the M2 comparison is not formed",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "M3_MIN_PAIRS": {
+   "module": "risk_contribution",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "below 5 marked pairs the M3 measure is not formed",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "TARGET_WEEKS": {
+   "module": "stock_return_store",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "A2.2 target history: >= 104 weeks reads MEASURED in the coverage report (label only; the gate reads isa_policy)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "STALE_WEEKS": {
+   "module": "stock_return_store",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "a name unobserved for >= 2 weeks reads STALE_INPUT and is EXCLUDED from the matrix (fails closed)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "MIN_DECLARED_COVERAGE_PCT": {
+   "module": "process_concentration",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "below 60% declared coverage the concentration figures are INSUFFICIENT_COVERAGE, not a reading",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "A20_MIN_SHADOW_RUNS": {
+   "module": "retention",
+   "class": "EVIDENCE_MINIMUM",
+   "reason": "a shadow rule is eligible to go live only after >= 2 shadow runs (governance minimum; never auto-promotes)",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  },
+  "SN_RATIO_ADMISSIBLE": {
+   "module": "capital_destination",
+   "class": "LEDGER_DECLARED",
+   "reason": "in isa_rationale_ledger.CAPITAL_GATING with an ANALYSED form (T4A); listed for the coverage ratio",
+   "decided_by": "Raj 08-Dec-2026 AskUserQuestion 'Approve triage as proposed' (P10aa ISA-0495 decision pack s2)"
+  }
+ }
 }

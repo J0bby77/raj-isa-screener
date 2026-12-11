@@ -123,11 +123,13 @@ def _workbook(root, iso, group, workbook=None):
 
 def raw_gate_path(root: str, iso: str, group: str):
     """The screen's raw `<YYYYMMDD>_<GROUP>_yf_gate_results.csv` (every fetched constituent, pass or not) in
-    outputs/, the root, or archive/*/. None = the independent population is UNMEASURED (never assumed)."""
+    outputs/, outputs/screener/ (ISA-0938: where screener_local writes it), the root, or archive/*/.
+    None = the independent population is UNMEASURED (never assumed)."""
     import glob as _g
     ymd = iso.replace("-", "")
     name = "%s_%s_yf_gate_results.csv" % (ymd, group)
-    for c in [os.path.join(root, "outputs", name), os.path.join(root, name)] + sorted(
+    for c in [os.path.join(root, "outputs", name), os.path.join(root, "outputs", "screener", name),
+              os.path.join(root, name)] + sorted(
             _g.glob(os.path.join(root, "archive", "*", name))):
         if os.path.isfile(c):
             return c
@@ -460,6 +462,17 @@ def _selftest(verbose: bool = True) -> int:
         r12 = evaluate(G, D, root=td, route="local_primary")
         ck("ISA-0935 POSITIVE: a valid zero-reject cohort conserves and reads COMPLETE",
            r12["components"]["population"]["state"] == "OK" and r12["state"] == "COMPLETE", )
+        # 13. ISA-0938 (P10ac R14): the raw file where screener_local writes it (outputs/screener) is FOUND
+        os.makedirs(os.path.join(td, "outputs", "screener"), exist_ok=True)
+        os.replace(os.path.join(td, _raw), os.path.join(td, "outputs", "screener", os.path.basename(_raw)))
+        r13 = evaluate(G, D, root=td, route="local_primary")
+        ck("ISA-0938 MUST-FIRE: a raw gate file in outputs/screener is the independent population (OK, COMPLETE)",
+           r13["components"]["population"]["state"] == "OK" and r13["state"] == "COMPLETE")
+        # 14. ISA-0935 residual: a ZERO-BYTE raw file is never a conserved population
+        open(os.path.join(td, "outputs", "screener", os.path.basename(_raw)), "w").close()
+        r14 = evaluate(G, D, root=td, route="local_primary")
+        ck("ISA-0935 MUST-FIRE: a zero-byte raw gate file is not OK -> INCOMPLETE",
+           r14["components"]["population"]["state"] != "OK" and r14["state"] == "INCOMPLETE")
     finally:
         if old_store is None:
             os.environ.pop("ISA_REGISTER_STORE", None)

@@ -376,6 +376,173 @@ def compute_challenger_counterfactuals(trades, vuag_price_now, iwmo_price_now,
     return out
 
 
+# ---------------------------------------------------------------------------
+# ISA-0998 (06-Dec-2026, Release 3) - THE A14 CASH-FLOW SERIES HAS ONE HOME: THE TRANSACTION LEDGER.
+#   sleeve_counterfactual.json['trades'] was a hand-kept list that stopped at 10-Jul-2026 (ABCL), so every later
+#   stock purchase (COCO, QBTS, NTAP, MTDR, ATCO-A.ST, IDR.MC ...) was counted as SLEEVE RETURN and the A14 line read
+#   +59pp (Nov) of outperformance that did not exist - into the D5 step-down ratchet as MEASURED. The series is now
+#   DERIVED from transaction_ledger.json every run, cross-checked against Raj's 18-Jul confirmed backfill (which must
+#   be reproduced exactly) and reconciled, quantity by quantity, against the month-end broker book. Anything that does
+#   not reconcile is UNMEASURED with its reason - never a number (R2.9, ISA-0429 practice).
+CF_SERIES_STATE_OK = "LEDGER_RECONCILED"
+CF_AMOUNT_TOL_GBP = 0.01      # the confirmed backfill and the ledger are the same broker figures to the penny
+CF_QTY_TOL = 1e-6             # share counts are exact; a fraction of a share apart is a missing/extra trade
+CF_PRICE_TOL_REL = 0.005      # fetched vs confirmed trade-date close; a unit fault (x100, ISA-0429) is orders beyond this
+
+
+def _cf_mmf_tickers():
+    try:
+        import scoring_config as _scm
+        return {str(t).upper().split(".")[0] for t in getattr(_scm, "MMF_TICKERS", ("CSH2",))}
+    except Exception:                                                   # noqa: BLE001
+        return {"CSH2"}
+
+
+def _cf_px_on_or_before(hist, day):
+    keys = [k for k in (hist or {}) if k <= day]
+    if not keys:
+        return None, None
+    k = max(keys)
+    return float(hist[k]), k
+
+
+def counterfactual_trades_from_ledger(entries, confirmed_trades, price_hist, as_of=None, mmf=None):
+    """ISA-0998 -> {"state": LEDGER_DERIVED|UNMEASURED, "trades": [...], "sleeve_start", "excluded_pre_sleeve", "why"}.
+
+    The sleeve starts at the earliest Raj-CONFIRMED backfill trade (06-Apr-2026) - data, not a constant. A ticker whose
+    first ledger buy predates that start (XUSE/EUMD, bought 30-Jan-2026) was never a sleeve position and is excluded
+    whole; the money-market fund (scoring_config.MMF_TICKERS) is cash, never a sleeve trade. Challenger prices are the
+    VUAG.L / IWMO.L close ON OR BEFORE the trade date (the 18-Jul backfill's own rule: 06-Apr used the 02-Apr close)."""
+    mmf = {str(t).upper().split(".")[0] for t in (mmf if mmf is not None else _cf_mmf_tickers())}
+    conf = [t for t in (confirmed_trades or []) if t.get("date")]
+    if not conf:
+        return {"state": "UNMEASURED", "trades": [], "why": "no Raj-confirmed backfill trade anchors the sleeve start"}
+    start = min(t["date"] for t in conf)
+    # identity through the ONE identity home (extract_portfolio): the ledger keyed PCTY by its SEDOL BKM4N88 and classed it
+    # 'fund' (ISA-0937 class, found by this build) - a mapped broker identifier IS a direct-stock listing.
+    try:
+        import extract_portfolio as _xp
+        _idmap = dict(getattr(_xp, "IDENTIFIER_TICKER_MAP", {}))
+    except Exception:                                                   # noqa: BLE001
+        _idmap = {}
+    def _norm(e):
+        raw = str(e.get("ticker") or "").upper()
+        return dict(e, ticker=_idmap.get(raw, raw), asset_class=("stock" if raw in _idmap else e.get("asset_class")),
+                    identity_from=(raw if raw in _idmap else None))
+    stock = sorted((n for n in (_norm(e) for e in (entries or [])) if n.get("asset_class") == "stock"
+                    and n.get("type") in ("buy", "sell") and str(n.get("ticker") or "").upper().split(".")[0] not in mmf),
+                   key=lambda e: (e.get("date") or "", e.get("uid") or ""))
+    first_buy = {}
+    for e in stock:
+        if e["type"] == "buy":
+            first_buy.setdefault(e["ticker"], e["date"])
+    pre = sorted(tk for tk, d in first_buy.items() if d < start)
+    rows, missing = [], []
+    for e in stock:
+        if e["date"] < start or e["ticker"] in pre or (as_of and e["date"] > as_of):
+            continue
+        ci = e.get("cash_impact_gbp")
+        amt = -float(ci) if ci is not None else float(e.get("amount_gbp") or 0.0) * (1.0 if e["type"] == "buy" else -1.0)
+        row = {"date": e["date"], "ticker": e["ticker"], "side": e["type"], "quantity": float(e.get("quantity") or 0.0),
+               "amount_gbp": round(amt, 2), "ledger_uid": e.get("uid"), "source": "transaction_ledger (ISA-0998)"}
+        if e.get("identity_from"):
+            row["identity_from"] = e["identity_from"]
+        for key, tk, dk in (("vuag_price", "VUAG.L", "price_date"), ("iwmo_price", "IWMO.L", "iwmo_price_date")):
+            p, pd = _cf_px_on_or_before((price_hist or {}).get(tk), e["date"])
+            row[key], row[dk] = p, pd
+            if p is None:
+                missing.append("%s %s %s" % (e["date"], e["ticker"], tk))
+        rows.append(row)
+    out = {"state": "LEDGER_DERIVED", "trades": rows, "sleeve_start": start, "excluded_pre_sleeve": pre}
+    if missing:
+        out.update(state="UNMEASURED", why="no challenger close on/before %d trade date(s): %s" % (len(missing), "; ".join(missing[:6])))
+        return out
+    # MUST reproduce the Raj-confirmed backfill exactly - the ledger and the broker confirmations are one record
+    bad = []
+    for c in conf:
+        m = [r for r in rows if r["date"] == c["date"] and str(r["ticker"]).upper() == str(c.get("ticker") or "").upper()
+             and abs(r["amount_gbp"] - float(c.get("amount_gbp") or 0.0)) <= CF_AMOUNT_TOL_GBP]
+        if not m:
+            bad.append("%s %s %s" % (c["date"], c.get("ticker"), c.get("amount_gbp")))
+            continue
+        # ISA-0429 class: the fetched challenger close must agree with the confirmed trade-date price (unit / series fault)
+        for key in ("vuag_price", "iwmo_price"):
+            cp = c.get(key)
+            if cp and m[0].get(key) and abs(float(m[0][key]) / float(cp) - 1.0) > CF_PRICE_TOL_REL:
+                bad.append("%s %s %s price %.4f vs confirmed %.4f" % (c["date"], c.get("ticker"), key, m[0][key], float(cp)))
+    if bad:
+        out.update(state="UNMEASURED", why="ledger/price history does not reproduce %d Raj-confirmed backfill trade(s) (amount or price): %s" % (len(bad), "; ".join(bad[:6])))
+    return out
+
+
+def reconcile_counterfactual_trades(trades, holdings, mmf=None):
+    """ISA-0998 invariant: the open positions IMPLIED by the cash-flow series equal the broker book's direct stocks
+    (ex money-market fund), ticker by ticker, share for share. -> {"state": OK|MISMATCH, "differences": [...]}."""
+    mmf = {str(t).upper().split(".")[0] for t in (mmf if mmf is not None else _cf_mmf_tickers())}
+    implied = {}
+    for r in trades or []:
+        implied[r["ticker"]] = implied.get(r["ticker"], 0.0) + (1.0 if r["side"] == "buy" else -1.0) * float(r["quantity"])
+    implied = {k: v for k, v in implied.items() if abs(v) > CF_QTY_TOL}
+    held = {}
+    for h in holdings or []:
+        tk = h.get("ticker")
+        if tk and str(tk).upper().split(".")[0] not in mmf:
+            held[tk] = held.get(tk, 0.0) + float(h.get("quantity") or h.get("units") or 0.0)
+    diffs = [{"ticker": k, "series_qty": implied.get(k), "book_qty": held.get(k)}
+             for k in sorted(set(implied) | set(held))
+             if implied.get(k) is None or held.get(k) is None or abs(implied[k] - held[k]) > CF_QTY_TOL]
+    return {"state": "OK" if not diffs else "MISMATCH", "differences": diffs}
+
+
+def build_counterfactual_series(entries, confirmed_trades, price_hist, holdings, as_of, mmf=None):
+    """ISA-0998: derive + reconcile. -> {"state": LEDGER_RECONCILED|UNMEASURED, "trades", "as_of", "why", ...}."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('email_prefill', 'build_counterfactual_series')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
+    d = counterfactual_trades_from_ledger(entries, confirmed_trades, price_hist, as_of=as_of, mmf=mmf)
+    d["as_of"] = as_of
+    if d["state"] != "LEDGER_DERIVED":
+        return d
+    rec = reconcile_counterfactual_trades(d["trades"], holdings, mmf=mmf)
+    d["reconciliation"] = rec
+    if rec["state"] != "OK":
+        d.update(state="UNMEASURED", why="series does not reconcile to the %s broker book: %s" % (
+            as_of, "; ".join("%s series %s book %s" % (x["ticker"], x["series_qty"], x["book_qty"]) for x in rec["differences"][:6])))
+        return d
+    d["state"] = CF_SERIES_STATE_OK
+    return d
+
+
+def unmeasured_challenger(why):
+    """ISA-0998: the challenger result for a month whose cash-flow series is UNMEASURED - every leg None, typed."""
+    return {"status": "UNMEASURED", "note": "A14 UNMEASURED (ISA-0998): " + str(why), "refused": [], "iwmo_missing": 0,
+            "vs_vuag_pp": None, "vs_iwmo_pp": None, "vs_vuag_exmu_pp": None, "vs_iwmo_exmu_pp": None,
+            "line": "Sleeve counterfactual: UNMEASURED - %s (ISA-0998). No verdict published this run." % why}
+
+
+def _cf_iso(d):
+    for fmt in ("%d-%b-%Y", "%d-%b-%y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(str(d), fmt).date().isoformat()
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _cf_series_basis_for(store, portfolio):
+    """ISA-0998: is the store's cash-flow series the ledger-derived one, reconciled to THIS portfolio's as-of date?"""
+    b = (store or {}).get("trades_basis") or {}
+    as_of = _cf_iso(((portfolio or {}).get("_meta") or {}).get("data_date"))
+    if b.get("state") != CF_SERIES_STATE_OK:
+        return {"state": "UNMEASURED", "why": b.get("why") or ("the stored series is the hand-kept list, not the "
+                "ledger-derived one (no trades_basis) - re-run the pre-run A14 step")}
+    if as_of and b.get("as_of") != as_of:
+        return {"state": "UNMEASURED", "why": "series reconciled as of %s, this book is %s" % (b.get("as_of"), as_of)}
+    return {"state": CF_SERIES_STATE_OK, "why": None}
+
+
 def compute_freeze_status(freeze_history):
     """WP-4 (audit #4; Raj 22-Jul-26: 4-month window, override at 3). Trailing consecutive
     months beating BOTH challengers ex-MU. Reports only - unfreeze is Raj's A13 decision."""
@@ -503,7 +670,20 @@ def build_meta(portfolio: dict, run_date: date) -> dict:
     }
 
 
-def build_s6(portfolio: dict, analytics: dict, xray: dict) -> dict:
+def _isa_bench_cells(isa_benchmark, key, port_pct):
+    """ISA-0964 leg 2: (overall ISA benchmark %, portfolio minus it) for 1m/3m/YTD; typed state when unmeasured."""
+    if key not in ("1m", "3m", "ytd"):
+        return "—", "—"
+    ib = isa_benchmark or {}
+    if not ib:
+        return "NOT_MEASURED", "—"
+    v = (ib.get("returns") or {}).get(key)
+    if v is None:
+        return (ib.get("state") or "UNKNOWN") if ib.get("state") != "OK" else "UNKNOWN", "—"
+    return f"{v:+.2f}%", (f"{port_pct - v:+.2f}%" if port_pct is not None else "—")
+
+
+def build_s6(portfolio: dict, analytics: dict, xray: dict, isa_benchmark: dict = None) -> dict:
     """Section 6 — Portfolio Snapshot."""
     s = portfolio["summary"]
     total = s["total_value_gbp"]
@@ -607,12 +787,19 @@ def build_s6(portfolio: dict, analytics: dict, xray: dict) -> dict:
             alpha     = r.get("relative_pct")
             def fmt_pct(v):
                 return f"{v:+.2f}%" if v is not None else "—"
+            _ib, _vib = _isa_bench_cells(isa_benchmark, key, port_pct)
             perf.append({
                 "period":    label,
                 "portfolio": fmt_pct(port_pct),
                 "benchmark": fmt_pct(bench_pct) if bench_pct is not None else "—",
                 "alpha":     fmt_pct(alpha),
+                "isa_benchmark": _ib, "vs_isa_benchmark": _vib,      # ISA-0964 leg 2
             })
+        elif key in ("1m", "3m") and isa_benchmark:
+            # ISA-0964 leg 2: the X-Ray omits this window - the declared benchmark is still shown, never a blend
+            _ib, _vib = _isa_bench_cells(isa_benchmark, key, None)
+            perf.append({"period": label, "portfolio": "NOT_IN_XRAY", "benchmark": "—", "alpha": "—",
+                         "isa_benchmark": _ib, "vs_isa_benchmark": _vib})
 
     notes = (
         f"Cash per AJ Bell file: £{s['cash_stated_gbp']:,.2f}. "
@@ -639,6 +826,7 @@ def build_s6(portfolio: dict, analytics: dict, xray: dict) -> dict:
         "holdings":           all_holdings,
         "performance_header": "Portfolio vs MSCI World (Benchmark: Global Large-Cap Blend Equity)",
         "performance":        perf,
+        "isa_benchmark_ticker": (isa_benchmark or {}).get("ticker"),     # ISA-0964 leg 2 column label
         "notes":              notes,
     }
 
@@ -843,6 +1031,130 @@ def _section_c_value(ra, ana):
             + (f", coverage {cov:.0%}" if cov is not None else ""))
 
 
+def _section_b_compared_with(sb):
+    """ISA-0161: the 'Compared with' cell for the share sleeve - the DERIVED band, never the 18% literal."""
+    b = (sb or {}).get("bands") or {}
+    if (sb or {}).get("verdict") == "NOT_INDEPENDENT":
+        return ("no independent forward test: the declared prior equals the on-track band (%s%%) by construction "
+                "(ISA-0161); the realised figure is context only" % b.get("on_track"))
+    if b.get("on_track") is not None and b.get("watch") is not None:
+        return "anchor-derived band: on track >= %s%%, watch >= %s%% (A19)" % (b.get("on_track"), b.get("watch"))
+    return "the anchor-derived share-sleeve band (A19) - not yet adopted from Step 6.08 this run"
+
+
+def step8a_sections(analytics: dict, ra_doc: dict) -> dict:
+    """ISA-1025 (07-Dec-2026). The machine-owned Section A/B/C cells of s8 step8a_summary - ONE builder, called by
+    build_s8 at Step 9 AND by refresh_from_final_state after Step 9d, so the email can never carry the
+    pre-adoption figure (the Dec-2026 email showed the RETIRED est_return 11.7% as Section A)."""
+    analytics = analytics or {}
+    _ra_doc = ra_doc or {}
+    _sa = analytics.get("section_a", {}) or {}
+    _vb = _sa.get("verdict_bands") or {}
+    _sb = analytics.get("section_b", {}) or {}
+    _sbv = _sb.get("verdict")
+    return {
+        "section_a": {
+            # A11/D8 (P2): prerun step 9d computes the banded verdict mechanically
+            "result": _sa.get("verdict")
+                      or "[Claude fills — PASS / INCONCLUSIVE / FAIL per D8 bands]",
+            "value":  (f"{_sa['weighted_avg_return']:.1f}% weighted avg "
+                       f"(coverage {_sa.get('coverage_pct', '?')}%)"
+                       if _sa.get("weighted_avg_return") is not None
+                       else "[X.X%] — PENDING fund returns"),
+            "bands_note": ((f"D8 bands: PASS >= {_vb.get('pass')}% / INCONCLUSIVE "
+                            f"{_vb.get('inconclusive')}-{_vb.get('pass')}% / FAIL < "
+                            f"{_vb.get('inconclusive')}% (anchor-derived, A19)")
+                           if _vb.get("pass") is not None and _vb.get("inconclusive") is not None
+                           else "comparison bands UNAVAILABLE - Section A not adopted from Step 6.08"),
+            "fund_cache_status": _sa.get("fund_cache_status") or analytics.get("fund_cache_status"),
+            "status": "computed" if _sa.get("verdict") else "pending",
+        },
+        "section_b": {
+            # ⚑ ISA-0161: the FORWARD test state leads; the realised gain is context only (Run_Context Section B)
+            "result":     ("No independent forward test" if _sbv == "NOT_INDEPENDENT"
+                           else (_sbv or _sb.get("status_label", "Indicative"))),
+            "value":      _sb.get("result", "—"),
+            "status":     _sb.get("status", "indicative"),
+            "forward_verdict": _sbv,
+            "verdict_withheld": _sb.get("verdict_withheld"),
+            "compared_with": _section_b_compared_with(_sb),
+        },
+        "section_c": {
+            # ⚑ WAS "[Claude fills after Section A complete]". Section C is the one number that
+            # answers whether the portfolio reaches £1m, and it was a hand-typed sentence.
+            "result": (_ra_doc.get("section_c", {}).get("verdict")
+                       or analytics.get("section_c", {}).get("verdict")
+                       or "[Claude fills — On track / Watch / Flag]"),
+            "value": _section_c_value(_ra_doc, analytics),
+            "shortfall_pp": (_ra_doc.get("section_c", {}) or {}).get("shortfall_pp"),
+            "basis": _ra_doc.get("operative_basis"),
+            "attribution": (_ra_doc.get("shortfall_attribution", {}) or {}).get("rows", [])[:6],
+            "levers": [l for l in (_ra_doc.get("levers") or []) if l.get("feasible")],
+            "levers_blocked": [l for l in (_ra_doc.get("levers") or []) if not l.get("feasible")],
+            "levers_note": _ra_doc.get("not_summable_note"),
+            "anchor_note": build_b5_trajectory(load_json_optional(
+                               os.path.join(SCRIPT_DIR, "target_state.json")),
+                               date.today()).split(" | ")[2]
+                           if load_json_optional(os.path.join(SCRIPT_DIR, "target_state.json"))
+                           else "see target_state.json (A19)",
+            "status": "pending",
+        },
+    }
+
+
+_MACHINE_OWNED = (("s8_fund_review", "step8a_summary", "section_a"), ("s8_fund_review", "step8a_summary", "section_b"),
+                  ("s8_fund_review", "step8a_summary", "section_c"), ("s2_capital_allocation", "standing_lines"))
+
+
+def _owned_get(d, path):
+    for k in path:
+        d = (d or {}).get(k) if isinstance(d, dict) else None
+    return d
+
+
+def _owned_hash(v):
+    import hashlib
+    return hashlib.sha256(json.dumps(v, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+
+
+def _stamp_machine_owned(email_data: dict) -> dict:
+    """ISA-1025: record a hash of every machine-owned field AS STEP 9 WROTE IT. A refresh may replace a field only
+    while its hash still matches - a field the review has edited by hand is never overwritten."""
+    if isinstance(email_data, dict):
+        email_data["_machine_owned"] = {".".join(p): _owned_hash(_owned_get(email_data, p)) for p in _MACHINE_OWNED}
+    return email_data
+
+
+def refresh_from_final_state(email_data: dict, analytics: dict, run_summary: dict = None, now: str = None) -> list:
+    """ISA-1025 (07-Dec-2026). Rebuild the machine-owned Section A/B/C cells and the s2 standing lines from the FINAL
+    analytics (after Step 9d) and THIS run's summary - the SAME builders as Step 9, never a second calculation.
+    Returns the dotted paths replaced. A field whose hash no longer matches its Step-9 stamp (hand-edited) is left
+    alone and reported as 'kept:<path>'."""
+    if not isinstance(email_data, dict):
+        return []
+    stamps = email_data.get("_machine_owned") or {}
+    new = {("s8_fund_review", "step8a_summary", k): v
+           for k, v in step8a_sections(analytics or {}, _ra_load(analytics or {})).items()}
+    new[("s2_capital_allocation", "standing_lines")] = _s2_standing_lines(analytics or {}, run_summary)
+    out = []
+    for path, val in new.items():
+        key = ".".join(path)
+        cur = _owned_get(email_data, path)
+        if cur == val:
+            continue
+        if stamps and stamps.get(key) not in (None, _owned_hash(cur)):
+            out.append("kept:" + key)
+            continue
+        d = email_data
+        for k in path[:-1]:
+            d = d.setdefault(k, {})
+        d[path[-1]] = val
+        out.append(key)
+    _stamp_machine_owned(email_data)
+    email_data["_refreshed_from_final_state"] = {"fields": out, "at": now or datetime.now().strftime("%Y-%m-%d %H:%M")}
+    return out
+
+
 def _perf_cell(golden_pct, golden_as_of, xray_pct, xray_as_of):
     """⚑ NEVER A BARE FIGURE. Golden source first, X-Ray beside it, each with ITS OWN date."""
     parts = []
@@ -947,49 +1259,10 @@ def build_s8(portfolio: dict, analytics: dict, xray: dict) -> dict:
             ),
         })
 
-    # Step 8A summary skeleton — Claude fills after retrieving estimated returns
+    # Step 8A summary skeleton. ⚑ ISA-1025 (07-Dec-2026): Sections A/B/C come from ONE builder, which the pre-run
+    #   calls again after Step 9d (refresh_from_final_state) - Step 9 runs BEFORE the 6.08 adoption.
     step8a_summary = {
-        "section_a": {
-            # A11/D8 (P2): prerun step 9d computes the banded verdict mechanically
-            "result": analytics.get("section_a", {}).get("verdict")
-                      or "[Claude fills — PASS / INCONCLUSIVE / FAIL per D8 bands]",
-            "value":  (f"{analytics['section_a']['weighted_avg_return']:.1f}% weighted avg "
-                       f"(coverage {analytics['section_a'].get('coverage_pct', '?')}%)"
-                       if analytics.get("section_a", {}).get("weighted_avg_return") is not None
-                       else "[X.X%] — PENDING fund returns"),
-            "bands_note": (lambda _b: f"D8 bands: PASS >= {_b.get('pass')}% / INCONCLUSIVE "
-                                      f"{_b.get('inconclusive')}-{_b.get('pass')}% / FAIL < "
-                                      f"{_b.get('inconclusive')}% (anchor-derived, A19)")(
-                          analytics.get("section_a", {}).get("verdict_bands") or {}),
-            "fund_cache_status": analytics.get("section_a", {}).get("fund_cache_status")
-                                 or analytics.get("fund_cache_status"),
-            "status": "computed" if analytics.get("section_a", {}).get("verdict") else "pending",
-        },
-        "section_b": {
-            "result":     analytics["section_b"].get("status_label", "Indicative"),
-            "value":      analytics["section_b"].get("result", "—"),
-            "status":     analytics["section_b"].get("status", "indicative"),
-        },
-        "section_c": {
-            # ⚑ WAS "[Claude fills after Section A complete]". Section C is the one number that
-            # answers whether the portfolio reaches £1m, and it was a hand-typed sentence.
-            "result": (_ra_doc.get("section_c", {}).get("verdict")
-                       or analytics.get("section_c", {}).get("verdict")
-                       or "[Claude fills — On track / Watch / Flag]"),
-            "value": _section_c_value(_ra_doc, analytics),
-            "shortfall_pp": (_ra_doc.get("section_c", {}) or {}).get("shortfall_pp"),
-            "basis": _ra_doc.get("operative_basis"),
-            "attribution": (_ra_doc.get("shortfall_attribution", {}) or {}).get("rows", [])[:6],
-            "levers": [l for l in (_ra_doc.get("levers") or []) if l.get("feasible")],
-            "levers_blocked": [l for l in (_ra_doc.get("levers") or []) if not l.get("feasible")],
-            "levers_note": _ra_doc.get("not_summable_note"),
-            "anchor_note": build_b5_trajectory(load_json_optional(
-                               os.path.join(SCRIPT_DIR, "target_state.json")),
-                               date.today()).split(" | ")[2]
-                           if load_json_optional(os.path.join(SCRIPT_DIR, "target_state.json"))
-                           else "see target_state.json (A19)",
-            "status": "pending",
-        },
+        **step8a_sections(analytics, _ra_doc),
         # H10 (06-Aug-2026): no longer a fill-in. The PUBLISHED X-Ray look-through table is the
         # source; the hand-calculation it replaced reported AVGO 4.04% against a published 4.31%.
         # An absent table renders as a STATED absence, never as a request to estimate.
@@ -1227,7 +1500,7 @@ def skeleton_s1() -> dict:
     }
 
 
-def skeleton_s2(analytics=None) -> dict:
+def skeleton_s2(analytics=None, run_summary=None) -> dict:
     return {
         "kpis": [
             {"label": "Capital Available", "value": "[Claude fills]", "sub": "Effective cash", "style": "normal"},
@@ -1245,15 +1518,23 @@ def skeleton_s2(analytics=None) -> dict:
         ],
         "notes": "[Claude fills: explicit statement of capital deployed now vs retained, and why.]",
         # Doc B standing lines (computed; render verbatim in §2)
-        "standing_lines": _s2_standing_lines(analytics),
+        "standing_lines": _s2_standing_lines(analytics, run_summary),
     }
 
 
-def _s2_north_star_lines(analytics=None) -> list:
+def _s2_north_star_lines(analytics=None, run_summary=None) -> list:
     """One line for the gap, one for the largest drags, one for the cheapest lever."""
     ra = _ra_load(analytics or {})
     sc = (ra.get("section_c") or {})
     v, a = sc.get("value_pct"), sc.get("anchor_pct")
+    # ⚑ ISA-1025 (07-Dec-2026): Step 9 runs BEFORE Step 9d adopts 6.08 into analytics, but THIS run's summary already
+    #   carries return_architecture (Step 6.08 ran). Read it rather than declaring a run failure that did not happen.
+    _rsra = (run_summary or {}).get("return_architecture") or {}
+    if (v is None or a is None) and _rsra.get("section_c_pct") is not None and _rsra.get("anchor_pct") is not None:
+        ra = {"operative_basis": _rsra.get("basis")}
+        sc = {"value_pct": _rsra.get("section_c_pct"), "anchor_pct": _rsra.get("anchor_pct"),
+              "verdict": _rsra.get("section_c_verdict"), "shortfall_pp": _rsra.get("shortfall_pp")}
+        v, a = sc["value_pct"], sc["anchor_pct"]
     if v is None or a is None:
         return ["Total ISA expected return: NOT COMPUTED this run — Step 6.08 "
                 "(return_architecture) did not produce a Section C. This is the number that "
@@ -1310,7 +1591,7 @@ def sell_off_line(so) -> str:
                ("; unmeasured: %s" % ", ".join(unk)) if unk else ""))
 
 
-def _s2_standing_lines(analytics=None) -> list:
+def _s2_standing_lines(analytics=None, run_summary=None) -> list:
     """B5 trajectory + B1 drawdown-ladder standing lines for §2 (+ A21 policy note)."""
     lines = []
     ts = load_json_optional(os.path.join(SCRIPT_DIR, "target_state.json"))
@@ -1322,7 +1603,7 @@ def _s2_standing_lines(analytics=None) -> list:
     # required return in it. The trajectory line states the BAR; this states where the
     # portfolio actually is against it, and the two belong together. Same reasoning that
     # raised §10 on 05-Aug: highest value per byte in the report.
-    lines.extend(_s2_north_star_lines(analytics))
+    lines.extend(_s2_north_star_lines(analytics, run_summary))
     ds = load_json_optional(os.path.join(SCRIPT_DIR, "drawdown_state.json"))
     if ds and ds.get("last_check"):
         # S3/B04: thresholds CROSSED are observations; opportunities carry the purchase entitlement
@@ -1338,7 +1619,9 @@ def _s2_standing_lines(analytics=None) -> list:
                      + (" | ⚑ 30% FRESH REVIEW required" if (ds.get("fresh_review") or {}).get("episode_id") == ds.get("episode_id") else ""))
     else:
         lines.append("Drawdown ladder: state not yet seeded — first monitor run populates (B1)")
-    lines.append(sell_off_line((analytics or {}).get("sell_off")))        # P8b ISA-0907
+    # ⚑ ISA-1025: the pre-run writes the measurement to run_context summary.sell_off - analytics never carried it,
+    #   so this line read NOT MEASURED every month. The run summary is the producer's home; analytics stays a fallback.
+    lines.append(sell_off_line((run_summary or {}).get("sell_off") or (analytics or {}).get("sell_off")))  # P8b ISA-0907
     # A21: paused S/O RAISES the bar (+5 conviction, one size notch down); NEVER gates timing.
     # ⚑ A21 IS DELETED (D21, 28-Aug-2026). It was written in the vocabulary of two RETIRED
     # things — the /100 conviction floor and the pre-ladder starter band — so retiring it is a
@@ -1472,7 +1755,7 @@ def build_s5_from_scored(scored: dict, step9: dict = None) -> dict:
         status = row.get("status", "Watchlist")
         # Add in-window marker to status
         if in_win:
-            status = f"IN RANGE — {status}"
+            status = f"AT/BELOW REFERENCE LEVEL (information only) — {status}"   # ISA-0806: never a buy signal
         _t = row.get("ticker", "—")
         _s9 = _s9row.get(_t, {})
         _er = _s9.get("expected_return_12_24m", row.get("expected_return_12_24m"))
@@ -1530,11 +1813,11 @@ def build_s5_from_scored(scored: dict, step9: dict = None) -> dict:
             "ticker": ticker,
             "name":   row.get("name", ticker),
             "paragraphs": [
-                f"<strong>Entry level:</strong> {row.get('entry_level','—')} | "
+                f"<strong>Reference level (not a limit):</strong> {row.get('entry_level','—')} | "
                 f"<strong>Current:</strong> {row.get('current_price','—')} | "
                 f"<strong>Gap:</strong> {row.get('gap_pct','—')} | "
                 f"<strong>Impl upside (FV):</strong> {row.get('implied_upside_fv','—')} | "
-                f"<strong>Target gap (display):</strong> {row.get('target_upside','—') if 'target_upside' in row else '—'}",
+                f"<strong>Gap to reference (display):</strong> {row.get('target_upside','—') if 'target_upside' in row else '—'}",
                 "[Claude fills: thesis summary — structural growth driver, moat, why now, key risks, entry and exit triggers]",
             ]
         })
@@ -1552,8 +1835,9 @@ def build_s5_from_scored(scored: dict, step9: dict = None) -> dict:
         "detail_items": detail_items,
         # P5-T3 legend: all three scores + what each governs
         "legend": ("Ranking is by SOURCE SCORE (0-100, unified screen=deploy — deployability "
-                   "order). ACS = asymmetric-sleeve track (separate VCI table). Entry level is "
-                   "'Target buy (display)' — never a ranking input. E[r] = expected 12-24m "
+                   "order). ACS = asymmetric-sleeve track (separate VCI table). The legacy entry level is a "
+                   "REFERENCE level (not a limit, never a ranking input, ISA-0806/0814); the binding price is the "
+                   "engine's economic maximum from the verified receipt. E[r] = expected 12-24m "
                    "return pa (A2); Stage = revision stage (A3); one deploy verdict per row "
                    "(T1 gate set: ns/stage/E[r]/clean-flags). Size = position_sizing.ladder() on "
                    "evidence_state (ISA-0905: the /100 conviction score and A5v3 size modes are retired)."),
@@ -1573,6 +1857,25 @@ def skeleton_s9() -> dict:
     }
 
 
+def override_records_lines(v) -> list:
+    """ISA-0819 (P10ag R17): the A13 override record - each declared override with the investor's reason verbatim, and
+    every off-framework sell inside min-hold still waiting for one (WARN). Absent key -> nothing invented."""
+    if not v:
+        return []
+    if v.get("state") != "OK":
+        return [{"text": "A13 override record (ISA-0819): %s - %s" % (v.get("state"), v.get("why")), "severity": "warn"}]
+    out = [{"text": "A13 override record (ISA-0819, %s): %d declared override(s)%s" % (
+        v.get("store"), v.get("n_records") or 0, (": " + "; ".join(
+            "%s %s %s - '%s' (%s, %s)" % (r.get("ticker"), r.get("action"), r.get("trade_date"), r.get("reason"),
+                                          r.get("declared_by"), r.get("declared_on")) for r in v.get("records") or []))
+        if v.get("records") else ""), "severity": "info"}]
+    for p in v.get("reason_required") or []:
+        out.append({"text": "A13 OVERRIDE REASON REQUIRED: %s sold %s inside min-hold (until %s) - no framework sell and "
+                            "no recorded reason" % (p.get("ticker"), p.get("trade_date"), p.get("min_hold_until")),
+                    "severity": "warn"})
+    return out
+
+
 def skeleton_s11() -> dict:
     # A13 (P2): override P&L one-liner — filled from run_context override_log / ledger
     # reconcile counts; A9: ledger-path echo so the write is auditable from the email.
@@ -1586,6 +1889,7 @@ def skeleton_s11() -> dict:
                 if _ov else "Overrides on record: none (A13 log active from this run)")
     return {
         "override_summary": _ov_line,
+        "override_records_lines": override_records_lines((_rc.get("summary") or {}).get("override_records")),  # ISA-0819
         "ledger_echo": f"Decision ledger: {os.path.join(SCRIPT_DIR, 'decision_ledger.json')} (A9 verified write)",
         "items": [
             {
@@ -2493,6 +2797,9 @@ SUMMARY_RENDERED = {
     "vci_binary_risk_budget":     "build_vci_sleeve_from_step9",
     "vci_deploy_eligible":        "build_vci_sleeve_from_step9",
     "override_log":               "skeleton_s11",                 # s11 override P&L line
+    "override_records":           "skeleton_s11",                 # s11 - ISA-0819 A13 override record + reasons (P10ag R17)
+    "a2_false_negative_monitor":  "build_summary_lines",          # s5 - ISA-0744 A2 false-negative monitor (P10ag R17)
+    "a2_near_miss_isolation":     "build_summary_lines",          # s5 - ISA-1068 isolation witness (P10ah R18)
     # ── P0/P1, 28-Aug-2026. §7.4 requires adjudication IN THE SAME CHANGE. ──────────────
     # ⚑ RENDERED, not escalated and not unadjudicated. These four carry POSITIVE analytical
     # content — the reader needs the coverage number when nothing is wrong — and
@@ -2561,6 +2868,14 @@ SUMMARY_ESCALATED = {
     #   working. Publishing them as one list is what let four never-scored names read as
     #   considered-and-declined in the Sep-2026 run (ISA-0617/0657/0667).
     "vci_refusals":               "Step 6.5",
+    #   `vci_deployability` (ISA-0999): the VCI run's deployability record as Step 6.5 read it - state,
+    #   rows overlaid and the per-name fields the run did not measure. Every gap is a named Step 6.5
+    #   warning; a table of it would be a second home for the refusal report.
+    "vci_deployability":          "Step 6.5 (ISA-0999)",
+    #   `negative_claim_retests` (ISA-1022): the Step 0 re-test of negative claims within one run of expiry. Each
+    #   verdict is appended to negative_claim_tests.jsonl and read by framework_integrity.preflight, so a FALSIFIED
+    #   claim arrives as a named PREFLIGHT error; a table of re-tests would be a second home for that register.
+    "negative_claim_retests":     "Step 0 (ISA-1022)",
     "a18_consistency":            "Step 9d",
     "weekly_store_freshness":     "Step 5y (ISA-0756)",   # escalates only when a held name is STALE_INPUT
     "fund_vector_refresh": "Step 6.10v (ISA-0569)",   # P-B8: escalated as the 6.10v warning line every run
@@ -2783,7 +3098,7 @@ def _ln_transactions(v):
 def _ln_cash_statement(v):
     v = v or {}
     inv = v.get("invariants_failed") or []
-    t = ("Cash statement (%s): opening GBP %s -> closing GBP %s; FX charge rate %s%%; invariants failed: %s; ledger rows "
+    t = ("Cash statement (%s): opening GBP %s -> closing GBP %s; income FX conversion rate %s%% (dealing FX is tiered); invariants failed: %s; ledger rows "
          "unmatched %s, pending %s" % (", ".join(v.get("source_files") or []) or "none", _ln_num(v.get("opening_balance_gbp")),
                                        _ln_num(v.get("closing_balance_gbp")), v.get("fx_rate_pct", "UNKNOWN"),
                                        ", ".join(str(x) for x in inv) or "none", v.get("ledger_unmatched", "UNKNOWN"),
@@ -2899,8 +3214,46 @@ def _ln_vci_cal(v):
              "info")]
 
 
+def _ln_a2_monitor(v):
+    """ISA-0744 (Raj 09-Dec-2026): ER12 authorises; additive A2 is the screen pre-filter. The month's evidence."""
+    v = v or {}
+    if v.get("state") != "OK":
+        return [("A2 false-negative monitor (ISA-0744): %s - %s" % (v.get("state") or "UNKNOWN", v.get("why") or ""), "warn")]
+    fn = v.get("additive_fail_er12_pass") or []
+    sn = v.get("screen_near_misses") or {}
+    txt = ("A2 false-negative monitor (ISA-0744): of %s horizon-value cases (%s jointly quantified), %d excluded by the "
+           "additive A2 floor (%.1f%%) pass ER12 - %s; VALID_MECHANICAL among them: %d (%s). Screen near-misses this "
+           "cycle (within %.0fpp below the floor): %s, %s with a horizon-value case, %s UNMEASURED (%s); coverage %s "
+           "(capture-only near-miss cases %s, budget %s, declared budget residual %s, unmeasured beyond it %s)."
+           % (v.get("n_hv_cases"), v.get("n_jointly_quantified"), len(fn), float(v.get("floor_pct") or 0),
+              ", ".join("%s %s vs ER12 %s (%s)" % (x.get("ticker"), x.get("additive_er_pct"), x.get("er12_pct"),
+                                                  x.get("state")) for x in fn) or "none",
+              v.get("n_valid_mechanical_excluded") or 0, _ln_names(v.get("valid_mechanical_excluded")),
+              float(v.get("near_miss_band_pp") or 0), sn.get("n", "NOT_MEASURED"), sn.get("n_with_hv_case", "-"),
+              sn.get("n_unmeasured", "-"), _ln_names(sn.get("unmeasured"), 8), sn.get("coverage", "NOT_MEASURED"),
+              v.get("n_a2_near_miss_cases", 0), sn.get("fetch_budget", "-"), sn.get("budget_residual", "-"),
+              sn.get("unmeasured_beyond_budget", "-")))   # ISA-1068 (P10ah R18)
+    return [(txt, "warn" if v.get("verdict") == "VALID_MECHANICAL_EXCLUDED" else "info")]
+
+
+def _ln_a2_isolation(v):
+    """ISA-1068 (P10ah R18): the capture-only A2_NEAR_MISS names must never reach the capital engine through a
+    horizon-value case. OK is one info line; LEAK (or an unchecked witness) is a warning that names the names."""
+    v = v or {}
+    st = v.get("state") or "UNKNOWN"
+    if st == "OK":
+        return [("A2 near-miss isolation (ISA-1068): OK - %s capture-only near-miss case(s), none reached the capital engine"
+                 % v.get("n_a2_cases", 0), "info")]
+    if st == "LEAK":
+        return [("A2 near-miss isolation (ISA-1068): LEAK - %s reached the capital engine through a horizon-value case "
+                 "(the consumer exclusion failed; treat the receipt as suspect)" % _ln_names(v.get("leaked"), 8), "warn")]
+    return [("A2 near-miss isolation (ISA-1068): %s - %s" % (st, v.get("why") or "not checked this run"), "warn")]
+
+
 LINE_RENDERERS = {
     "mmf_sweep":               ("s2_capital_allocation", _ln_mmf_sweep),
+    "a2_false_negative_monitor": ("s5_watchlist", _ln_a2_monitor),      # ISA-0744 (P10ag R17)
+    "a2_near_miss_isolation": ("s5_watchlist", _ln_a2_isolation),       # ISA-1068 (P10ah R18)
     "watchlist_promotion_log": ("s5_watchlist", _ln_watchlist_log),
     "watchlist_rerank":        ("s5_watchlist", _ln_rerank),           # ISA-0903
     "reversal_worklist":       ("s5_watchlist", _ln_reversal),
@@ -2936,6 +3289,310 @@ def _broker_refusal_lines(bd):
                 "; ".join("%s #%s Src %s %s %s" % (r.get("ticker"), r.get("deployment_rank", "?"), r.get("source_score", "?"),
                                                    r.get("venue") or "venue UNKNOWN", r.get("state") or "UNKNOWN") for r in ref)),
              "warn")]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════════
+# R15 RENDERER PACK (P10ad, 09-Dec-2026; Raj 08-Dec-2026 G0 decision: 'build 0726/0988/1023 email renderers before 2-Jan')
+#
+# Three canonical-artefact FIELDS were produced, recorded and reaching no email: step9_pre.broker_refused (ISA-0726),
+# the receipt's dossiers[T].er12.guidance + the horizon_value case vintage (ISA-0988), and issuer_reviews
+# .reviews[].expected_window (ISA-1023). RENDERERS ONLY (R20.2): each builder reads one artefact field as written by
+# its producer, computes no verdict, and renders an absent / unreadable / mismatched field as a NAMED STATE - never a
+# blank and never 'none'.
+#
+# ⚑ ISA-0447 FOR ARTEFACT FIELDS. SUMMARY_RENDERED governs summary[...] keys; these three are not summary keys, so the
+# same discipline is declared here and checked by consistency_check.pair_artefact_field_disposition: every declared
+# field names (producer file, a marker the producer must still write, builder); the builder must be defined in THIS
+# module and CALLED from build_monthly_isa_email (declared + defined is not consumed - ISA-0860's lesson).
+# ═══════════════════════════════════════════════════════════════════════════════════════════
+ARTEFACT_FIELD_RENDERED = {
+    "step9_pre.broker_refused": {
+        "producer": "step9_pre_builder.py", "marker": '"broker_refused":', "builder": "build_broker_refused_block",
+        "surface": "decision chapter, Step 10 case tables (ISA-0726)"},
+    "capital_decision_receipt.dossiers[].er12.guidance": {
+        "producer": "capital_decision_engine.py", "marker": 'rec["er12"]["guidance"]', "builder": "build_er12_case_table",
+        "surface": "decision chapter, Step 10.0b case table (ISA-0988)"},
+    "horizon_value.cases[].vintage": {
+        "producer": "horizon_value.py", "marker": 'out["vintage"]', "builder": "build_er12_case_table",
+        "surface": "decision chapter, Step 10.0b case table (ISA-0988)"},
+    "issuer_reviews.reviews[].capital_authority_survives": {
+        "producer": "issuer_freshness.py", "marker": '"capital_authority_survives": survives', "builder": "build_issuer_review_table",
+        "surface": "shares chapter, held-book issuer review table (ISA-0996)"},
+    "issuer_reviews.reviews[].expected_window": {
+        "producer": "issuer_freshness.py", "marker": '"expected_window":', "builder": "build_issuer_window_block",
+        "surface": "shares chapter, next-results table (ISA-1023)"},
+    "capital_decision_receipt.dossiers[].entry.economic_max_price_major": {
+        "producer": "capital_decision_engine.py", "marker": 'rec["entry"]["economic_max_price_major"]',
+        "builder": "annotate_s5_engine_max",
+        "surface": "pipeline chapter, growth watchlist 'Engine max price' column beside the reference level (ISA-0806/0814)"},
+    "capital_decision_receipt.dossiers[].er12.central_local (held names)": {
+        "producer": "capital_decision_engine.py", "marker": 'rec["central_local"]', "builder": "annotate_held_er12",
+        "surface": "shares chapter, held-underwriting 'Engine ER12 now' column (ISA-1064)"},
+}
+
+
+def build_issuer_review_table(verdict) -> dict:
+    """ISA-0996 (P10ah R19): the held-book issuer review, per held name, from issuer_freshness.review_completeness (the ONE
+    verdict Checkpoint-D tick 16 and the build gate read). Renderer only. An unreviewed name shows UNREVIEWED and why."""
+    v = verdict or {}
+    st = v.get("state") or "UNKNOWN"
+    pop = (v.get("population") or {}).get("n")
+    rows = []
+    for r in v.get("rows") or []:
+        if r.get("reviewed"):
+            rows.append({"ticker": r.get("ticker"), "review": "Reviewed",
+                         "authority": str(r.get("capital_authority") or "UNKNOWN").replace("_", " ").lower(),
+                         "events": str(r.get("n_events") if r.get("n_events") is not None else "-"),
+                         "next_event": "%s (%s)" % (r.get("next_event") or "date not set",
+                                                    str(r.get("next_event_state") or "").replace("_", " ").lower())})
+        else:
+            rows.append({"ticker": r.get("ticker"), "review": "UNREVIEWED: %s" % r.get("unreviewed_reason"),
+                         "authority": "top-ups blocked until reviewed", "events": "-",
+                         "next_event": ("review due by %s" % r.get("review_due_by")) if r.get("review_due_by") else "-"})
+    if st in ("COMPLETE", "COMPLETE_WITH_EXCEPTIONS"):
+        line = ("Held issuer review (ISA-0996): %s of %s held companies reviewed this month%s."
+                % (v.get("n_reviewed"), pop, (", %s on a recorded exception" % v.get("n_exceptions")) if v.get("n_exceptions") else ""))
+    elif st == "GATE_DISABLED":
+        line = "Held issuer review (ISA-0996): gate DISABLED by its rollback flag - completeness not enforced this month."
+    else:
+        line = ("Held issuer review (ISA-0996): %s - %s. This report is not sendable until every held company is reviewed "
+                "or carries a recorded exception." % (st, v.get("why") or ""))
+    return {"state": st, "line": line, "rows": rows,
+            "_basis": "issuer_freshness.review_completeness (issuer_reviews_[month].json + issuer_review_exceptions_[month].jsonl "
+                      "over the broker-held population)"}
+
+
+def _receipt_dossier(receipt, ticker):
+    return ((receipt or {}).get("dossiers") or {}).get(ticker) if isinstance(receipt, dict) else None
+
+
+def annotate_s5_engine_max(items, receipt, verification=None) -> list:
+    """ISA-0806/0814 (Raj 09-Dec-2026 'Reference-only + relabel'): the legacy entry level is a REFERENCE level, not a
+    limit; the binding price is the engine's economic maximum (dossiers[T].entry.economic_max_price_major, the price
+    above which ER12 falls below the hurdle). Each s5 row gets `engine_max` read from a receipt that VERIFIES at build
+    time - renderer only, computes nothing. No verified receipt -> NOT_CHECKED (named); a name the receipt does not
+    carry -> NOT_IN_RECEIPT; a dossier with no maximum -> its economic_max_status, never a blank or a number."""
+    out = []
+    ok = isinstance(receipt, dict) and verification == "VALID"
+    for it in items or []:
+        r = dict(it)
+        if not ok:
+            r["engine_max"] = "NOT_CHECKED (receipt %s)" % (verification or "ABSENT")
+        else:
+            d = _receipt_dossier(receipt, r.get("ticker"))
+            if not isinstance(d, dict):
+                r["engine_max"] = "NOT_IN_RECEIPT"
+            else:
+                e = d.get("entry") or {}
+                v = e.get("economic_max_price_major")
+                r["engine_max"] = (("%.2f" % float(v)) if isinstance(v, (int, float))
+                                   else (str(e.get("economic_max_status") or "UNKNOWN").split(":")[0]))
+        out.append(r)
+    return out
+
+
+def annotate_held_er12(block, receipt, verification=None) -> dict:
+    """ISA-1064: the s7 held-underwriting rows carry the ADDITIVE screen estimate (Step 8u, ISA-0722); the quantity that
+    authorises or contests capital is the engine's ER12 (ISA-0744). Each row gets `engine_er12` from a receipt that
+    VERIFIES at build time: central % (the receipt stores a FRACTION) and the ER12 state; NOT_IN_RECEIPT / NOT_CHECKED
+    named. Renderer only - which quantity each consumer should use is the ISA-0744 analysis, not decided here."""
+    b = dict(block or {})
+    ok = isinstance(receipt, dict) and verification == "VALID"
+    rows = []
+    for row in b.get("rows") or []:
+        r = dict(row)
+        if not ok:
+            r["engine_er12"] = "NOT_CHECKED (receipt %s)" % (verification or "ABSENT")
+        else:
+            d = _receipt_dossier(receipt, r.get("ticker"))
+            e = (d or {}).get("er12") if isinstance(d, dict) else None
+            if not isinstance(e, dict):
+                r["engine_er12"] = "NOT_IN_RECEIPT"
+            elif isinstance(e.get("central_local"), (int, float)):
+                r["engine_er12"] = "%.1f%% (%s)" % (100.0 * float(e["central_local"]), e.get("state") or "STATE_UNKNOWN")
+            else:
+                r["engine_er12"] = str(e.get("state") or "UNKNOWN")
+        rows.append(r)
+    b["rows"] = rows
+    if ok:
+        b["engine_receipt_id"] = receipt.get("receipt_id")
+    return b
+
+
+def build_broker_refused_block(step9) -> dict:
+    """ISA-0726: step9_pre.broker_refused per name (ticker, venue, broker state, Source Score, combined rank, refused
+    rank, reason), with the row count reconciled against _meta.broker_dealability.n_refused_from_deployable_stack (the
+    pipeline's own count). Renderer only: the verdicts are step9_pre_builder's (ISA-0607/0854/0860)."""
+    if not isinstance(step9, dict) or not step9:
+        return {"state": "UNREADABLE", "rows": [], "n_meta": None,
+                "line": "Names the broker cannot deal (ISA-0726): step9_pre UNREADABLE at email build - the refused "
+                        "names are UNKNOWN this run, never read as none."}
+    if "broker_refused" not in step9:
+        return {"state": "ABSENT", "rows": [], "n_meta": None,
+                "line": "Names the broker cannot deal (ISA-0726): this step9_pre carries no broker_refused list "
+                        "(built before ISA-0607) - UNKNOWN, never read as none."}
+    bd = ((step9.get("_meta") or {}).get("broker_dealability") or {})
+    rows = [{"ticker": r.get("ticker"), "name": r.get("name"), "venue": r.get("broker_venue"),
+             "state": r.get("broker_dealability"), "source_score": r.get("source_score"),
+             "deployment_rank": r.get("deployment_rank"), "broker_refused_rank": r.get("broker_refused_rank"),
+             "why": r.get("broker_dealability_why")}
+            for r in (step9.get("broker_refused") or []) if isinstance(r, dict)]
+    n_meta = bd.get("n_refused_from_deployable_stack")
+    if n_meta is None:
+        st = "COUNT_UNVERIFIED"
+    else:
+        try:
+            st = "OK" if int(n_meta) == len(rows) else "COUNT_MISMATCH"
+        except (TypeError, ValueError):
+            st = "COUNT_UNVERIFIED"
+    head = ("%d of %s ranked names dealable online (declaration %s, state %s)"
+            % (int(bd.get("n_dealable_online") or 0), bd.get("n_rows", "UNKNOWN"), bd.get("declaration") or "UNKNOWN",
+               bd.get("state") or "UNKNOWN"))
+    if st == "COUNT_MISMATCH":
+        line = ("Names the broker cannot deal (ISA-0726): COUNT MISMATCH - step9_pre lists %d refused row(s) but its "
+                "own pipeline count says %s. The list below is the artefact as written; reconcile before relying on "
+                "it. %s." % (len(rows), n_meta, head))
+    elif st == "COUNT_UNVERIFIED":
+        line = ("Names the broker cannot deal (ISA-0726): %d refused row(s); the pipeline count is UNVERIFIED "
+                "(_meta.broker_dealability carries none). %s." % (len(rows), head))
+    elif rows:
+        line = ("Names the broker cannot deal (ISA-0726): %d ranked name(s) were refused as capital destinations and "
+                "can take no pound, rank or Checkpoint-D place; listed so the opportunity cost of the venue rule is "
+                "seen. Count reconciled to the pipeline (%s). %s." % (len(rows), n_meta, head))
+    else:
+        line = ("Names the broker cannot deal (ISA-0726): none refused this run - count reconciled to the pipeline "
+                "(0). %s." % head)
+    return {"state": st, "rows": rows, "n_meta": n_meta, "line": line,
+            "_basis": "step9_pre.broker_refused + _meta.broker_dealability (step9_pre_builder, ISA-0607); renderer only"}
+
+
+def _hv_version_num(v):
+    try:
+        return float(str(v or "").split("-", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def build_er12_case_table(receipt, hv=None, verification=None) -> dict:
+    """ISA-0988: the Step 10.0b case table - for every case-scope name (required, decision-relevant, complete, and
+    each selected action) the ER12 state, central vs hurdle, the issuer-guidance overlay BEFORE -> AFTER with its
+    gate-verdict counts and disclosure completeness (dossiers[T].er12.guidance), and the trailing-statement VINTAGE of
+    the horizon_value case it was formed on (matched by hv_case_id). Reads ONLY a receipt that verifies at build time;
+    computes nothing; an absent field renders its named state."""
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("dossiers"), dict):
+        return {"state": "NOT_RENDERED", "rows": [], "receipt_id": None,
+                "line": "Step 10.0b case table (ISA-0988): receipt verification %s - the table is NOT rendered from a "
+                        "receipt that does not verify now (Run_Context: never read a receipt that does not verify)."
+                        % (verification or "NOT_CHECKED")}
+    cs = receipt.get("case_scope") or {}
+    names = []
+    for k in ("required_full_cases", "decision_relevant_pending", "complete"):
+        for t in cs.get(k) or []:
+            if t and t not in names:
+                names.append(t)
+    for a in (receipt.get("selected_actions") or []) + (receipt.get("selected_sales") or []):
+        if isinstance(a, dict) and a.get("ticker") and a["ticker"] not in names:
+            names.append(a["ticker"])
+    hv_by, hv_state = {}, ("READ" if isinstance(hv, dict) else "UNREADABLE")
+    if isinstance(hv, dict):
+        for c in hv.get("cases") or []:
+            if isinstance(c, dict) and c.get("case_id"):
+                hv_by[c["case_id"]] = c
+    ds = receipt.get("dossiers") or {}
+    rows, tallies = [], {}
+    for t in names:
+        d = ds.get(t)
+        if not isinstance(d, dict):
+            rows.append({"ticker": t, "er12_state": "NO_DOSSIER", "guidance_state": "NO_DOSSIER",
+                         "vintage_state": "NO_DOSSIER", "why": "case-scope name with no dossier in the receipt"})
+            tallies["NO_DOSSIER"] = tallies.get("NO_DOSSIER", 0) + 1
+            continue
+        e = d.get("er12") or {}
+        g = e.get("guidance")
+        if g is None:
+            gstate, vc, comp = "NO_GUIDANCE_RECORD", {}, None
+        else:
+            gstate = g.get("state") or "UNKNOWN"
+            vc = {}
+            for r in g.get("rows") or []:
+                v = str((r or {}).get("verdict") or "UNKNOWN").split(":")[0]
+                vc[v] = vc.get(v, 0) + 1
+            comp = (g.get("completeness") or {})
+        hc = hv_by.get(e.get("hv_case_id"))
+        if hv_state != "READ":
+            vint = {"state": "HV_UNREADABLE", "why": "horizon_value for the month could not be read at email build"}
+        elif hc is None:
+            vint = {"state": "HV_CASE_NOT_FOUND", "why": "hv_case_id %s is not in the run's horizon_value" % e.get("hv_case_id")}
+        elif isinstance(hc.get("vintage"), dict):
+            vint = {"state": hc["vintage"].get("state") or "UNKNOWN", "why": hc["vintage"].get("why"),
+                    "newer_reports": hc["vintage"].get("newer_reports") or []}
+        else:
+            _vn = _hv_version_num(hc.get("method_version"))
+            vint = ({"state": "NOT_RECORDED", "why": "case built by %s, before the ISA-0930 vintage gate (HV-1.4)"
+                     % hc.get("method_version")} if (_vn is not None and _vn < 1.4) else
+                    {"state": "NOT_APPLICABLE", "why": "no valid EV leg on this case - the vintage gate reads EV "
+                     "trailing statements only (%s)" % hc.get("method_version")})
+        rows.append({"ticker": t, "decision_relevance": d.get("decision_relevance"), "disposition": d.get("disposition"),
+                     "er12_state": e.get("state") or "UNKNOWN", "route": e.get("route"),
+                     # units: the receipt stores central_local as a FRACTION (er12_case) and hurdle_pct as a PERCENT
+                     "central_local_pct": (round(100.0 * float(e["central_local"]), 2)
+                                           if isinstance(e.get("central_local"), (int, float)) else None),
+                     "hurdle_pct": e.get("hurdle_pct"),
+                     "hurdle_pass": e.get("hurdle_pass"),
+                     "guidance_state": gstate, "guidance_before_pct": (g or {}).get("before_pct"),
+                     "guidance_after_pct": (g or {}).get("after_pct"), "guidance_verdicts": vc,
+                     "completeness_state": (comp or {}).get("state"),
+                     "missing_event_ids": (comp or {}).get("missing_event_ids") or [],
+                     "review_id": (g or {}).get("review_id"),
+                     "vintage_state": vint["state"], "vintage_why": vint.get("why"),
+                     "newer_reports": vint.get("newer_reports") or [],
+                     "amended_fields": ((e.get("amendment_effects") or {}).get("fields_amended") or [])})
+        for k in (gstate, "VINTAGE_" + vint["state"]):
+            tallies[k] = tallies.get(k, 0) + 1
+    line = ("Step 10.0b case table (ISA-0988), receipt %s (%s, verification %s): %d case-scope name(s); guidance %s; "
+            "statement vintage %s. Rendered from the receipt's dossiers and the run's horizon_value - no figure is "
+            "computed here."
+            % (receipt.get("receipt_id"), receipt.get("state"), verification or "NOT_CHECKED", len(rows),
+               ", ".join("%s %d" % (k, v) for k, v in sorted(tallies.items()) if not k.startswith("VINTAGE_")) or "none",
+               ", ".join("%s %d" % (k[8:], v) for k, v in sorted(tallies.items()) if k.startswith("VINTAGE_")) or "none"))
+    return {"state": "OK" if rows else "EMPTY_SCOPE", "rows": rows, "receipt_id": receipt.get("receipt_id"),
+            "line": line, "tallies": tallies,
+            "_basis": "capital_decision_receipt dossiers[T].er12 (+ .guidance, ISA-0930) and horizon_value cases[].vintage"}
+
+
+def build_issuer_window_block(doc, month=None) -> dict:
+    """ISA-1023: per held name in the month's issuer-review document - the next-results state, the date when the
+    issuer has announced it, and for a NOT_YET_ANNOUNCED date the typed expected_window (issuer_cadence, ISA-1003:
+    state + window + basis). Display only; renderer only. A document written before ISA-1003 carries no window key
+    and renders NOT_RECORDED, never a guessed date."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("reviews"), list):
+        return {"state": "UNREADABLE", "rows": [],
+                "line": "Next results dates (ISA-1023): issuer_reviews%s UNREADABLE at email build - every held "
+                        "name's next results date is UNKNOWN here." % ("_" + month if month else "")}
+    rows = []
+    for r in doc["reviews"]:
+        if not isinstance(r, dict) or not r.get("ticker"):
+            continue
+        st = r.get("next_event_state") or "UNKNOWN"
+        if "expected_window" not in r:
+            w = {"state": "NOT_RECORDED", "window": None,
+                 "why": "review written before ISA-1003 typed the expected window"} if st == "NOT_YET_ANNOUNCED" else None
+        else:
+            w = r.get("expected_window")
+        rows.append({"ticker": r.get("ticker"), "next_event_state": st, "next_event_date": r.get("next_event_date"),
+                     "resolved_by": r.get("next_event_resolved_by"),
+                     "window_state": (w or {}).get("state") if w else None,
+                     "window": (w or {}).get("window") if w else None,
+                     "window_basis": ((w or {}).get("why") if w else None),
+                     "window_sources": ((w or {}).get("source_event_ids") or []) if w else [],
+                     "review_id": r.get("review_id")})
+    n_na = sum(1 for x in rows if x["next_event_state"] == "NOT_YET_ANNOUNCED")
+    n_w = sum(1 for x in rows if x.get("window_state") == "ESTIMATED_FROM_CADENCE")
+    line = ("Next results dates (ISA-1023): %d held name(s) reviewed; %d announced, %d not yet announced (%d with a "
+            "window estimated from the issuer's own reporting cadence). A window is display only - it moves no capital "
+            "and is never a gate input." % (len(rows), sum(1 for x in rows if x["next_event_date"]), n_na, n_w))
+    return {"state": "OK" if rows else "EMPTY", "rows": rows, "line": line,
+            "_basis": "issuer_reviews_[mmm_yyyy].json reviews[].next_event_* + expected_window (issuer_freshness, ISA-1003)"}
 
 
 def build_summary_lines(summary, step9=None) -> dict:
@@ -3531,10 +4188,13 @@ def build_prefilled_email(
                    or portfolio["summary"].get("stock_sleeve_value_gbp"))
     _mu_now = next((x.get("value_gbp") for x in (portfolio.get("stocks") or [])
                     if str(x.get("ticker", "")).upper() == "MU"), 0.0)
+    _cf_basis = _cf_series_basis_for(_cf_src, portfolio)
     if _cf_src.get("trades"):
-        _ch = compute_challenger_counterfactuals(
+        # ISA-0998: only a ledger-derived series reconciled to THIS month's book becomes a figure
+        _ch = (compute_challenger_counterfactuals(
             _cf_src["trades"], _cf_src.get("vuag_price_now"),
             _cf_src.get("iwmo_price_now"), _sleeve_now, _mu_now)
+            if _cf_basis["state"] == CF_SERIES_STATE_OK else unmeasured_challenger(_cf_basis["why"]))
         _frz = compute_freeze_status(_cf_src.get("freeze_history"))
         try:
             _fz_rec = (json.load(open(os.path.join(SCRIPT_DIR, "target_weights.json"), encoding="utf-8"))
@@ -3576,7 +4236,7 @@ def build_prefilled_email(
             "the retention verdicts are NOT available for this review. Do not infer them.")}
 
     # ── ISA-0447: the marginal-pound router block, read from the SAME run context ────────
-    _s2_out = skeleton_s2(analytics)
+    _s2_out = skeleton_s2(analytics, (_rc.get("summary") or {}))      # ISA-1025: same-run summary
     _cap = build_capital_router_block(((_rc.get("summary") or {}).get("capital_destination")),
                                       ((_rc.get("summary") or {}).get("waiting_room")))
     if _cap:
@@ -3610,7 +4270,10 @@ def build_prefilled_email(
         "s3_investment_cases":    build_s3_from_scored(scored, step9=step9) if has_scored else skeleton_s3(),
         "s4_liquidation_tracker": skeleton_s4(),
         "s5_watchlist":           _s5,
-        "s6_portfolio_snapshot":  apply_report_measures(apply_account_return(build_s6(portfolio, analytics, xray),
+        "s6_portfolio_snapshot":  apply_report_measures(apply_account_return(build_s6(
+                                                           portfolio, analytics, xray,
+                                                           ((_rc.get("summary") or {}).get("sell_off") or {})
+                                                           .get("overall_benchmark_returns")),   # ISA-0964 leg 2
                                                        (_rc.get("summary") or {}).get("account_return")),   # ISA-0642 (6)
                                                        (_rc.get("summary") or {}).get("report_measures")),  # ISA-0900
         "s7_stock_sleeve":        _s7_out,
@@ -3624,7 +4287,7 @@ def build_prefilled_email(
     for _sec, _lines in build_summary_lines((_rc.get("summary") or {}), step9 or {}).items():
         if isinstance(_data.get(_sec), dict):
             _data[_sec].setdefault("summary_lines", []).extend(_lines)
-    return apply_narrative_placeholders(_data)
+    return _stamp_machine_owned(apply_narrative_placeholders(_data))      # ISA-1025
 
 
 def main():
@@ -3769,9 +4432,9 @@ def build_held_underwriting_block(hu: dict, lineage: dict = None) -> dict:
                      "thesis": _thesis_text(((lineage or {}).get("rows") or {}).get(r.get("ticker")))})
     line = ("Held-stock underwriting (ISA-0722): %d of %d held names carry a current case (%s); "
             "original E[r] NOT_CAPTURED_CONTEMPORANEOUSLY for %d legacy holding(s). "
-            "Original/Current here are the ADDITIVE DIAGNOSTIC E[r] (screen estimate); the figure that "
-            "authorises or contests capital for a held name is the engine's ER12, shown per holding in s2 "
-            "'Switch contest' (B09-R09/R13)."
+            "The two screen-estimate columns are the ADDITIVE DIAGNOSTIC E[r]; the figure that authorises or "
+            "contests capital for a held name is the engine's ER12, shown per holding in the 'Engine ER12 now' "
+            "column from the receipt that verifies at build time (ISA-1064, ISA-0744)."
             % (hu.get("n_cases_held", 0), hu.get("n_expected", 0),
                ", ".join("%s %d" % (k, len(v)) for k, v in sorted((hu.get("by_state") or {}).items())),
                len(hu.get("not_captured_original") or [])))
@@ -3780,6 +4443,51 @@ def build_held_underwriting_block(hu: dict, lineage: dict = None) -> dict:
 
 def _selftest():
     """ISA-0722 — the held-underwriting renderer renders states, never fabricates a figure."""
+    # ISA-0819 (P10ag R17): the override record renders reasons verbatim and the pending prompts as WARN
+    _o819 = override_records_lines({"state": "OK", "store": "override_records.jsonl", "n_records": 1,
+                                    "records": [{"ticker": "ABCL", "action": "SELL_OUTSIDE_FRAMEWORK", "trade_date": "2026-09-14",
+                                                 "reason": "met its thesis", "declared_by": "Raj", "declared_on": "2026-12-09"}],
+                                    "reason_required": [{"ticker": "ONT", "trade_date": "2026-09-18", "min_hold_until": "2026-11-30"}]})
+    assert "'met its thesis'" in _o819[0]["text"] and _o819[1]["severity"] == "warn" and "ONT" in _o819[1]["text"], \
+        "MUST-FIRE ISA-0819: reasons verbatim + the pending prompt"
+    assert override_records_lines(None) == [], "NEGATIVE CONTROL ISA-0819: absent key -> nothing invented"
+    # ISA-0964 leg 2 (P10ag R17): the overall ISA benchmark cells - the declared series, typed when unmeasured
+    _ib = {"state": "OK", "ticker": "VUAG.L", "returns": {"1m": -0.64, "3m": -1.43, "ytd": 10.89}}
+    assert _isa_bench_cells(_ib, "ytd", 19.28) == ("+10.89%", "+8.39%"), "MUST-FIRE ISA-0964: YTD vs the declared benchmark"
+    assert _isa_bench_cells(_ib, "6m", 6.98) == ("—", "—"), "ISA-0964: only 1m/3m/YTD carry the overall benchmark"
+    assert _isa_bench_cells({"state": "UNKNOWN", "returns": {}}, "1m", 1.0)[0] == "UNKNOWN", \
+        "NEGATIVE CONTROL ISA-0964: an unmeasured benchmark renders its typed state, never the X-Ray comparator"
+    assert _isa_bench_cells(None, "3m", 1.0)[0] == "NOT_MEASURED", "NEGATIVE CONTROL ISA-0964: no measurement -> NOT_MEASURED"
+    # ISA-0744 (P10ag R17): the A2 monitor line renders the month's evidence; a VALID exclusion is a WARN
+    _a2 = _ln_a2_monitor({"state": "OK", "n_hv_cases": 78, "n_jointly_quantified": 69, "floor_pct": 15.7,
+                          "near_miss_band_pp": 5.0, "additive_fail_er12_pass": [{"ticker": "BBB", "additive_er_pct": 12.0,
+                                                                                 "er12_pct": 18.0, "state": "VALID_MECHANICAL"}],
+                          "n_valid_mechanical_excluded": 1, "valid_mechanical_excluded": ["BBB"],
+                          "verdict": "VALID_MECHANICAL_EXCLUDED", "screen_near_misses": {"n": 3, "n_with_hv_case": 1,
+                                                                                        "n_unmeasured": 2, "unmeasured": ["X", "Y"]}})
+    assert _a2[0][1] == "warn" and "BBB" in _a2[0][0] and "2 UNMEASURED" in _a2[0][0], "MUST-FIRE ISA-0744 A2 monitor line"
+    assert _ln_a2_monitor({"state": "OK", "verdict": "NO_VALID_EXCLUSION"})[0][1] == "info", \
+        "NEGATIVE CONTROL ISA-0744: no VALID exclusion -> info"
+    assert _ln_a2_isolation({"state": "LEAK", "leaked": ["NMA"]})[0][1] == "warn" and "NMA" in \
+        _ln_a2_isolation({"state": "LEAK", "leaked": ["NMA"]})[0][0], "MUST-FIRE ISA-1068: a LEAK renders as a warning naming it"
+    assert _ln_a2_isolation({"state": "OK", "n_a2_cases": 80})[0][1] == "info", "NEGATIVE CONTROL ISA-1068: OK is info"
+    _t96 = build_issuer_review_table({"state": "COMPLETE_WITH_EXCEPTIONS", "n_reviewed": 6, "n_exceptions": 1,
+                                      "population": {"n": 7}, "rows": [
+                                          {"ticker": "AVGO", "reviewed": True, "capital_authority": "SURVIVES_UNCHANGED", "n_events": 1},
+                                          {"ticker": "QBTS", "reviewed": False, "unreviewed_reason": "ISSUER_SOURCES_UNREACHABLE",
+                                           "review_due_by": "2027-01-10"}]})
+    assert "6 of 7" in _t96["line"] and any(r["review"].startswith("UNREVIEWED: ISSUER_SOURCES_UNREACHABLE") for r in _t96["rows"]), \
+        "MUST-FIRE ISA-0996: an excepted name renders UNREVIEWED with its typed reason"
+    assert "not sendable" in build_issuer_review_table({"state": "ABSENT", "why": "no file"})["line"], \
+        "NEGATIVE CONTROL ISA-0996: an ABSENT review renders as not sendable, never as a clean table"
+    _a268 = _ln_a2_monitor({"state": "OK", "verdict": "NO_VALID_EXCLUSION", "n_a2_near_miss_cases": 38,
+                            "screen_near_misses": {"n": 174, "n_with_hv_case": 48, "n_unmeasured": 126, "coverage": "48/174",
+                                                   "fetch_budget": 40, "budget_residual": 124,
+                                                   "unmeasured_beyond_budget": 2}})
+    assert "coverage 48/174" in _a268[0][0] and "budget residual 124" in _a268[0][0], \
+        "MUST-FIRE ISA-1068: the monitor line states coverage measured/total and the declared budget residual"
+    assert "coverage NOT_MEASURED" in _ln_a2_monitor({"state": "OK", "screen_near_misses": {}})[0][0], \
+        "NEGATIVE CONTROL ISA-1068: an unmeasured coverage is NOT_MEASURED, never a clean figure"
     # ISA-0807 - a blocking new-capital control renders FIRST as a refusal; an OPEN one is silent
     _blk_cd = {"state": "OK", "split_state": "STOCK_SLEEVE_REFUSED", "held_pending_stock_decision_gbp": 17720.94,
                "new_capital_control": {"state": "BLOCK_NEW_STOCK_CAPITAL", "blocks_new_stock_capital": True,
@@ -3910,6 +4618,22 @@ def _selftest():
     assert by["AAA"]["delta"].startswith("METHOD_CHANGED"), (
         "⚑ MUST-FIRE: a method change is never rendered as a like-for-like delta", by["AAA"])
     assert by["BBB"]["validity"] == "NO POSITIVE NEW SIZE"
+    # ISA-1064 / ISA-0806 (R16): receipt fields reach the held and s5 rows; never from an unverified receipt
+    _rc16 = {"receipt_id": "CDR-16", "dossiers": {"AAA": {"er12": {"state": "REVIEW_REQUIRED", "central_local": 0.2852},
+                                                          "entry": {"economic_max_price_major": 807.6432}},
+                                                  "CCC": {"entry": {"economic_max_price_major": None,
+                                                                    "economic_max_status": "NOT_INVERTIBLE: no bridge"}}}}
+    _h16 = {r["ticker"]: r for r in annotate_held_er12(b, _rc16, "VALID")["rows"]}
+    assert _h16["AAA"]["engine_er12"] == "28.5% (REVIEW_REQUIRED)" and _h16["BBB"]["engine_er12"] == "NOT_IN_RECEIPT", \
+        ("⚑ MUST-FIRE ISA-1064: the receipt ER12 (a FRACTION) renders as a percent with its state", _h16)
+    assert annotate_held_er12(b, _rc16, "STALE")["rows"][0]["engine_er12"].startswith("NOT_CHECKED"), \
+        "NEGATIVE CONTROL ISA-1064: a STALE receipt is never read"
+    _s16 = {r["ticker"]: r for r in annotate_s5_engine_max([{"ticker": "AAA"}, {"ticker": "CCC"}, {"ticker": "ZZZ"}],
+                                                            _rc16, "VALID")}
+    assert _s16["AAA"]["engine_max"] == "807.64" and _s16["CCC"]["engine_max"] == "NOT_INVERTIBLE" \
+        and _s16["ZZZ"]["engine_max"] == "NOT_IN_RECEIPT", ("⚑ MUST-FIRE ISA-0806: the economic max reaches s5", _s16)
+    assert annotate_s5_engine_max([{"ticker": "AAA"}], None, None)[0]["engine_max"] == "NOT_CHECKED (receipt ABSENT)", \
+        "NEGATIVE CONTROL ISA-0806: no receipt -> NOT_CHECKED, never a number"
     e = build_held_underwriting_block({"state": "FAILED", "why": "x"})
     assert e["rows"] == [] and "FAILED" in e["line"], (
         "NEGATIVE CONTROL: a failed capture renders its failure, not an empty table that reads clean")
@@ -3943,7 +4667,142 @@ def _selftest():
     assert _a[0]["price_low"].startswith("[Claude") and "price_low" not in _a[1] and _a[1]["verdict"] == "kept", \
         ("ISA-0898: placeholders declared for a dealing action only, existing values kept", _a)
     assert _np["s9_macro"]["items"][0]["so_what"].startswith("[Claude"), "ISA-0898: s9 'what it means' declared"
-    print("email_prefill selftest OK (ISA-0722 held-underwriting renderer + ISA-0608 s3 population)")
+    # ── ISA-0998: the A14 series comes from the ledger, reproduces the confirmed backfill, reconciles to the book ──
+    _px998 = {"VUAG.L": {"2026-04-02": 95.0, "2026-05-01": 100.0, "2026-08-03": 105.0, "2026-11-02": 110.0},
+              "IWMO.L": {"2026-04-02": 90.0, "2026-05-01": 95.0, "2026-08-03": 99.0, "2026-11-02": 101.0}}
+    _L998 = [{"date": "2026-01-30", "type": "buy", "ticker": "XUSE", "asset_class": "stock", "quantity": 10, "cash_impact_gbp": -100.0},
+             {"date": "2026-04-06", "type": "buy", "ticker": "AAA", "asset_class": "stock", "quantity": 5, "cash_impact_gbp": -500.0},
+             {"date": "2026-04-27", "type": "sell", "ticker": "XUSE", "asset_class": "stock", "quantity": 10, "cash_impact_gbp": 110.0},
+             {"date": "2026-05-08", "type": "buy", "ticker": "BKM4N88", "asset_class": "fund", "quantity": 4, "cash_impact_gbp": -400.0},
+             {"date": "2026-08-03", "type": "buy", "ticker": "CSH2", "asset_class": "stock", "quantity": 1, "cash_impact_gbp": -1000.0},
+             {"date": "2026-08-03", "type": "buy", "ticker": "BBB", "asset_class": "stock", "quantity": 3, "cash_impact_gbp": -300.0},
+             {"date": "2026-11-02", "type": "sell", "ticker": "AAA", "asset_class": "stock", "quantity": 2, "cash_impact_gbp": 240.0}]
+    _C998 = [{"date": "2026-04-06", "ticker": "AAA", "amount_gbp": 500.0, "vuag_price": 95.0, "iwmo_price": 90.0}]
+    _H998 = [{"ticker": "AAA", "quantity": 3}, {"ticker": "PCTY", "quantity": 4}, {"ticker": "BBB", "quantity": 3},
+             {"ticker": "CSH2", "quantity": 1}]
+    _s998 = build_counterfactual_series(_L998, _C998, _px998, _H998, "2026-11-30", mmf={"CSH2"})
+    assert _s998["state"] == CF_SERIES_STATE_OK, ("ISA-0998 NEGATIVE CONTROL: a consistent ledger + book reconciles", _s998)
+    _tk998 = [r["ticker"] for r in _s998["trades"]]
+    assert "BBB" in _tk998, "⚑ ISA-0998 MUST-FIRE: a purchase made AFTER the hand-kept backfill is in the series"
+    assert "PCTY" in _tk998 and "BKM4N88" not in _tk998, "ISA-0998: a SEDOL-keyed ledger row reads through the identity home"
+    assert "CSH2" not in _tk998 and "XUSE" not in _tk998 and _s998["excluded_pre_sleeve"] == ["XUSE"], \
+        "ISA-0998: the money-market fund and a pre-sleeve holding are never sleeve trades"
+    assert [r["amount_gbp"] for r in _s998["trades"] if r["ticker"] == "AAA"] == [500.0, -240.0], "ISA-0998: sells are negative flows"
+    _bad = build_counterfactual_series(_L998, _C998, _px998, _H998 + [{"ticker": "ZZZ", "quantity": 1}], "2026-11-30", mmf={"CSH2"})
+    assert _bad["state"] == "UNMEASURED" and "ZZZ" in _bad["why"], \
+        "⚑ ISA-0998 MUST-FIRE: a book holding the series does not explain makes the month UNMEASURED"
+    _bc = build_counterfactual_series(_L998, [dict(_C998[0], amount_gbp=499.0)], _px998, _H998, "2026-11-30", mmf={"CSH2"})
+    assert _bc["state"] == "UNMEASURED" and "Raj-confirmed" in _bc["why"], \
+        "⚑ ISA-0998 MUST-FIRE: a ledger that does not reproduce the confirmed backfill is UNMEASURED"
+    _bp = build_counterfactual_series(_L998, _C998, {"VUAG.L": {}, "IWMO.L": {}}, _H998, "2026-11-30", mmf={"CSH2"})
+    assert _bp["state"] == "UNMEASURED", "⚑ ISA-0998 MUST-FIRE: a missing challenger close is UNMEASURED, never a guess"
+    _bu = build_counterfactual_series(_L998, [dict(_C998[0], vuag_price=0.95)], _px998, _H998, "2026-11-30", mmf={"CSH2"})
+    assert _bu["state"] == "UNMEASURED" and "price" in _bu["why"], \
+        "⚑ ISA-0998/ISA-0429 MUST-FIRE: a challenger price off the confirmed trade-date price (unit fault) is UNMEASURED"
+    _h998 = []
+    append_freeze_history_entry({"freeze_history": _h998}, "2026-12", unmeasured_challenger("fixture"))
+    assert _h998[-1]["measured"] is False and "ISA-0998" in _h998[-1]["reason"], \
+        "ISA-0998: an UNMEASURED series writes measured=False with its reason, never a pass or a fail"
+    assert _cf_series_basis_for({"trades": [1]}, {"_meta": {"data_date": "05-Dec-2026"}})["state"] == "UNMEASURED", \
+        "⚑ ISA-0998 MUST-FIRE: the hand-kept list (no trades_basis) never renders a pp figure"
+    assert _cf_series_basis_for({"trades_basis": {"state": CF_SERIES_STATE_OK, "as_of": "2026-12-05"}},
+                                {"_meta": {"data_date": "05-Dec-2026"}})["state"] == CF_SERIES_STATE_OK, \
+        "ISA-0998 NEGATIVE CONTROL: a series reconciled to this book renders"
+    assert _cf_series_basis_for({"trades_basis": {"state": CF_SERIES_STATE_OK, "as_of": "2026-10-30"}},
+                                {"_meta": {"data_date": "05-Dec-2026"}})["state"] == "UNMEASURED", \
+        "⚑ ISA-0998 MUST-FIRE: a series reconciled to an OLDER book is UNMEASURED for this one"
+    # ── ISA-1025 / ISA-0161 (07-Dec-2026): the Dec-2026 shape ─────────────────────────────────────────
+    _an0 = {"section_a": {"weighted_avg_return": 11.73, "verdict": "INCONCLUSIVE"},      # Step-9 (pre-adoption) analytics
+            "section_b": {"result": "5.2% simple return (indicative)", "status": "indicative", "status_label": "Indicative only"}}
+    _an1 = {"section_a": {"weighted_avg_return": 11.065, "verdict": "INCONCLUSIVE", "coverage_pct": 100.0,
+                          "verdict_bands": {"pass": 12.8, "inconclusive": 10.8}},
+            "section_b": {"result": "5.2% simple return (indicative)", "status": "indicative", "status_label": "Indicative only",
+                          "verdict": "NOT_INDEPENDENT", "verdict_withheld": "On track", "bands": {"on_track": 17.8, "watch": 14.8}},
+            "section_c": {"total_return": 12.1232, "verdict": "Flag", "anchor_pct": 13.7, "shortfall_pp": 1.5768,
+                          "coverage_pct": 100.0, "basis": "declared_prior", "source": "return_architecture (Step 6.08)"},
+            "return_architecture": {"operative_basis": "declared_prior"}}
+    _rs = {"sell_off": {"any_trim": {"state": "CLEAR"}, "overall": {"ticker": "VUAG.L", "state": "CLEAR",
+                                                                     "drawdown_pct": -4.51, "threshold_pct": 8.0}}}
+    _ed = {"s8_fund_review": {"step8a_summary": dict(step8a_sections(_an0, _ra_load(_an0)), overlap_check="x")},
+           "s2_capital_allocation": {"standing_lines": _s2_standing_lines(_an0)}}
+    assert any("NOT COMPUTED" in l for l in _ed["s2_capital_allocation"]["standing_lines"]), "fixture: Step-9 shape reproduces"
+    assert any("NOT MEASURED" in l for l in _ed["s2_capital_allocation"]["standing_lines"]), "fixture: sell-off unmeasured at Step 9"
+    _stamp_machine_owned(_ed)
+    _chg = refresh_from_final_state(_ed, _an1, _rs, now="2026-12-05 09:53")
+    _s8 = _ed["s8_fund_review"]["step8a_summary"]
+    assert _s8["section_a"]["value"].startswith("11.1%") and "12.8" in _s8["section_a"]["bands_note"], \
+        "⚑ ISA-1025 MUST-FIRE: Section A shows the ADOPTED value and bands, never the retired est 11.7%% (%r)" % _s8["section_a"]
+    assert _s8["overlap_check"] == "x", "ISA-1025: only machine-owned Section cells are touched"
+    _sl = " | ".join(_ed["s2_capital_allocation"]["standing_lines"])
+    assert "12.12%" in _sl and "NOT COMPUTED" not in _sl, "⚑ ISA-1025 MUST-FIRE: Section C line from the final state"
+    assert "CLEAR" in _sl and "NOT MEASURED" not in _sl, "⚑ ISA-1025 MUST-FIRE: sell-off read from the run summary"
+    assert _s8["section_b"]["result"] == "No independent forward test" and "18%" not in _s8["section_b"]["compared_with"] \
+        and "17.8" in _s8["section_b"]["compared_with"], "⚑ ISA-0161 MUST-FIRE: share row carries the withheld forward test"
+    assert "s2_capital_allocation.standing_lines" in _chg and _ed["_refreshed_from_final_state"]["fields"] == _chg, \
+        "ISA-1025: the refresh records what it changed"
+    assert not any("NOT MEASURED" in l for l in _s2_standing_lines({}, _rs)) and \
+        any("NOT MEASURED" in l for l in _s2_standing_lines({}, {})), "ISA-1025 NEGATIVE CONTROL: absent sell_off stays NOT MEASURED"
+    _ed2 = {"s8_fund_review": {"step8a_summary": dict(step8a_sections(_an0, {}))}, "s2_capital_allocation": {"standing_lines": ["a"]}}
+    _stamp_machine_owned(_ed2)
+    _ed2["s8_fund_review"]["step8a_summary"]["section_a"] = dict(_ed2["s8_fund_review"]["step8a_summary"]["section_a"], result="hand typed")
+    _c2 = refresh_from_final_state(_ed2, _an1, _rs)
+    assert "kept:s8_fund_review.step8a_summary.section_a" in _c2 and \
+        _ed2["s8_fund_review"]["step8a_summary"]["section_a"]["result"] == "hand typed", \
+        "⚑ ISA-1025 NEGATIVE CONTROL: a hand-edited cell is never overwritten by the refresh"
+    _rsc = {"return_architecture": {"basis": "declared_prior", "anchor_pct": 13.7, "section_c_pct": 12.1232,
+                                    "section_c_verdict": "Flag", "shortfall_pp": 1.5768}}
+    assert "12.12%" in _s2_north_star_lines({}, _rsc)[0], "ISA-1025: Step 9 itself reads Section C from the run summary"
+    # ── R15 (P10ad 09-Dec-2026): ISA-0726 / ISA-0988 / ISA-1023 renderers - must-fire + negative controls ──
+    _s9n = {"_meta": {"broker_dealability": {"state": "OK", "n_rows": 47, "n_dealable_online": 44, "declaration": "broker_venues.json",
+                                             "n_refused_from_deployable_stack": 2}},
+            "broker_refused": [{"ticker": "ALE.WA", "broker_venue": "WSE", "broker_dealability": "NOT_DEALABLE_ONLINE",
+                                "source_score": 72.8, "deployment_rank": 6, "broker_refused_rank": 1, "broker_dealability_why": "WSE"},
+                               {"ticker": "GMAB.CO", "broker_venue": "CPH", "broker_dealability": "UNDECLARED_VENUE",
+                                "source_score": 71.2, "deployment_rank": 7, "broker_refused_rank": 2, "broker_dealability_why": "CPH"}]}
+    _br = build_broker_refused_block(_s9n)
+    assert _br["state"] == "OK" and [r["ticker"] for r in _br["rows"]] == ["ALE.WA", "GMAB.CO"] \
+        and _br["rows"][0]["venue"] == "WSE" and _br["rows"][0]["source_score"] == 72.8, "⚑ ISA-0726 MUST-FIRE: refused names per name"
+    assert build_broker_refused_block(dict(_s9n, broker_refused=_s9n["broker_refused"][:1]))["state"] == "COUNT_MISMATCH", \
+        "⚑ ISA-0726 MUST-FIRE: a list that disagrees with the pipeline count is named"
+    _br0 = build_broker_refused_block({"_meta": {"broker_dealability": {"state": "OK", "n_refused_from_deployable_stack": 0}},
+                                       "broker_refused": []})
+    assert _br0["state"] == "OK" and not _br0["rows"] and "none refused" in _br0["line"], "ISA-0726 NEGATIVE CONTROL: none refused"
+    assert build_broker_refused_block({"_meta": {}})["state"] == "ABSENT" and build_broker_refused_block(None)["state"] == "UNREADABLE", \
+        "ISA-0726 NEGATIVE CONTROL: absent/unreadable never read as none"
+    _rc = {"receipt_id": "CDR-T", "state": "RESEARCH_PENDING",
+           "case_scope": {"required_full_cases": ["AAA", "BBB"], "decision_relevant_pending": ["AAA"], "complete": []},
+           "selected_actions": [{"ticker": "CCC"}],
+           "dossiers": {"AAA": {"er12": {"state": "REVIEW_REQUIRED", "central_local": 0.12, "hurdle_pct": 15.7, "hv_case_id": "HV-A",
+                                         "guidance": {"state": "APPLIED", "before_pct": 10.0, "after_pct": 12.0, "review_id": "IR-A",
+                                                      "rows": [{"verdict": "ADMITTED"}, {"verdict": "INADMISSIBLE:G3"}],
+                                                      "completeness": {"state": "COMPLETE"}}}},
+                        "BBB": {"er12": {"state": "VALID_MECHANICAL", "hv_case_id": "HV-B"}},
+                        "CCC": {"er12": {"state": "VALID_MECHANICAL", "hv_case_id": "HV-X"}}}}
+    _hvf = {"cases": [{"case_id": "HV-A", "method_version": "HV-1.4", "vintage": {"state": "STALE_TRAILING", "why": "newer"}},
+                      {"case_id": "HV-B", "method_version": "HV-1.3"}]}
+    _ct = build_er12_case_table(_rc, _hvf, "VALID")
+    _bt = {r["ticker"]: r for r in _ct["rows"]}
+    assert list(_bt) == ["AAA", "BBB", "CCC"] and _bt["AAA"]["guidance_before_pct"] == 10.0 and _bt["AAA"]["guidance_after_pct"] == 12.0 \
+        and _bt["AAA"]["guidance_verdicts"] == {"ADMITTED": 1, "INADMISSIBLE": 1} and _bt["AAA"]["vintage_state"] == "STALE_TRAILING" \
+        and _bt["AAA"]["central_local_pct"] == 12.0 and _bt["AAA"]["hurdle_pct"] == 15.7, \
+        "⚑ ISA-0988 MUST-FIRE: guidance before/after, verdict counts and vintage per case-scope name"
+    assert _bt["BBB"]["guidance_state"] == "NO_GUIDANCE_RECORD" and _bt["BBB"]["vintage_state"] == "NOT_RECORDED" \
+        and _bt["CCC"]["vintage_state"] == "HV_CASE_NOT_FOUND", "ISA-0988 NEGATIVE CONTROL: absent fields are named states"
+    assert build_er12_case_table(None, _hvf, "STALE")["state"] == "NOT_RENDERED", \
+        "⚑ ISA-0988 NEGATIVE CONTROL: a receipt that does not verify is never rendered"
+    _ir = {"reviews": [{"ticker": "NYA", "next_event_state": "NOT_YET_ANNOUNCED", "next_event_date": None,
+                        "expected_window": {"state": "ESTIMATED_FROM_CADENCE", "window": ["2027-01-21", "2027-02-06"],
+                                            "source_event_ids": ["E24", "E25"], "why": "cadence"}},
+                       {"ticker": "ANN", "next_event_state": "ANNOUNCED", "next_event_date": "2026-12-17", "expected_window": None},
+                       {"ticker": "OLD", "next_event_state": "NOT_YET_ANNOUNCED", "next_event_date": None}]}
+    _iw = {r["ticker"]: r for r in build_issuer_window_block(_ir)["rows"]}
+    assert _iw["NYA"]["window"] == ["2027-01-21", "2027-02-06"] and _iw["NYA"]["window_state"] == "ESTIMATED_FROM_CADENCE", \
+        "⚑ ISA-1023 MUST-FIRE: a NOT_YET_ANNOUNCED name renders its typed window"
+    assert _iw["ANN"]["window"] is None and _iw["ANN"]["window_state"] is None and _iw["ANN"]["next_event_date"] == "2026-12-17", \
+        "ISA-1023 NEGATIVE CONTROL: an ANNOUNCED name carries no window"
+    assert _iw["OLD"]["window_state"] == "NOT_RECORDED" and build_issuer_window_block(None)["state"] == "UNREADABLE", \
+        "ISA-1023 NEGATIVE CONTROL: a pre-ISA-1003 review is NOT_RECORDED, never a guessed date"
+    print("email_prefill selftest OK (ISA-0722 held-underwriting renderer + ISA-0608 s3 population + R15 0726/0988/1023)")
     return 0
 
 

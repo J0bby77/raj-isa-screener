@@ -83,8 +83,12 @@ STANDING_ORDER_PAUSED_FROM = _SO_STATE.get("paused_since")      # None when acti
 STANDING_ORDER_STATE = _SO_STATE.get("state")
 SO_CLEAR_WORKING_DAYS = 3             # clears within ~3 working days of the 1st
 
-# ⚑ SINGLE HOME for the AJ Bell FX charge. Evidenced by two `FX Charge (0.50%)` rows in the
-# 2026-27 cash statement and by the COCO fill. Anything that models a USD trade cost reads THIS.
+# ⚑ SINGLE HOME for the AJ Bell INCOME-CONVERSION FX charge (dividends / corporate-action payments converted to
+# sterling): the literal `FX Charge (0.50%)` rows in the 2026-27 cash statement.
+# ⚑ ISA-0831 T4 (P10z R10, 08-Dec-2026; 12-Nov form row): the old line here - 'anything that models a USD trade cost
+#   reads THIS' - was false since ISA-0810: a DEALING cost reads the tiered dealing_fx_gbp below, never this rate.
+#   Only this module reads FX_RATE_FRACTION / FX_RATE_PCT (consistency_check.pair_fx_income_rate_single_reader); its
+#   result's `fx_rate_pct` key is a reported income rate, not a cost input.
 FX_RATE_PCT = 0.50
 FX_RATE_FRACTION = FX_RATE_PCT / 100.0  # evidenced - see FX_RATE_SOURCE below and the block at 79-81
 FX_RATE_SOURCE = ("AJ Bell cash statement 2026-27, literal 'FX Charge (0.50%)' rows; "
@@ -264,6 +268,11 @@ def parse(folder=None, files=None, as_of=None):
     2026/27 one silently made the opening balance GBP 0.00 (the 2025/26 B/F), spread fees over two
     years, fed 2025/26 deposits into the anchor flow ledger and failed I14 on a 2025 row.
     """
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('extract_cash_statement', 'parse')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
     import openpyxl
     folder = folder or os.path.dirname(HERE)
     files = files if files is not None else find_files(folder)

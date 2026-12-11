@@ -863,6 +863,99 @@ def build_s3(data, which=None):
     return "".join(_case_card(c, full=(which != "considered"), names=names) for c in cases)
 
 
+_ER12_PLAIN = {"VALID_MECHANICAL": "Valid", "VALID": "Valid", "REVIEW_REQUIRED": "Needs review", "STALE": "Out of date",
+               "NO_DOSSIER": "No case on file"}
+
+
+def _pct(v):
+    return "\u2014" if v in (None, "") else ("%+.1f%%" % float(v) if isinstance(v, (int, float)) else se(str(v)))
+
+
+def build_s3_case_tables(data):
+    """R15 (P10ad 09-Dec-2026): the Step 10 case tables - ISA-0988 the 10.0b ER12 case table (receipt dossiers + the
+    horizon_value vintage) and ISA-0726 the names the broker cannot deal. RENDERER ONLY: email_prefill built both
+    blocks from the run's artefacts at build time; nothing is computed here."""
+    ct = data.get("s3_case_tables") or {}
+    out = ""
+    er = ct.get("er12_cases")
+    if isinstance(er, dict):
+        out += h3("The case table: expected 12-month return by company (Step 10.0b)")
+        if er.get("rows"):
+            out += table_start(["Company", "Expected return (ER12)", "Central vs hurdle", "Issuer guidance (before \u2192 after)",
+                                "Guidance figures", "Statement vintage"],
+                               ["15%", "15%", "16%", "20%", "16%", "18%"], ["l", "l", "r", "l", "l", "l"])
+            for i, r in enumerate(er["rows"]):
+                _es = str(r.get("er12_state") or "UNKNOWN")
+                _er = (f'{se(_ER12_PLAIN.get(_es, _es))}<br><span style="font-size:11px;color:{C["text_muted"]}">{se(_es)}'
+                       + (f' &middot; {se(str(r.get("route")))}' if r.get("route") else "") + "</span>")
+                _cv = ("%s vs %s" % (_pct(r.get("central_local_pct")), _pct(r.get("hurdle_pct")))
+                       if r.get("central_local_pct") is not None else "not formed")
+                _gs = str(r.get("guidance_state") or "UNKNOWN")
+                _g = (f'{se(_gs)}' if r.get("guidance_before_pct") is None else
+                      f'{_pct(r.get("guidance_before_pct"))} \u2192 {_pct(r.get("guidance_after_pct"))}<br>'
+                      f'<span style="font-size:11px;color:{C["text_muted"]}">{se(_gs)}</span>')
+                if r.get("completeness_state") == "INCOMPLETE":
+                    _g += "<br>" + flag("Guidance event without a figure: %s" % ", ".join(r.get("missing_event_ids") or []), "amber")
+                _vc = r.get("guidance_verdicts") or {}
+                _gv = ", ".join("%s %d" % (k.lower().replace("_", " "), v) for k, v in sorted(_vc.items())) or "\u2014"
+                _vs = str(r.get("vintage_state") or "UNKNOWN")
+                _v = (flag("Superseded statements", "red") + f'<br><span style="font-size:11px">{se(str(r.get("vintage_why") or ""))}</span>'
+                      if _vs == "STALE_TRAILING" else
+                      f'{se(_vs.replace("_", " ").capitalize())}<br><span style="font-size:11px;color:{C["text_muted"]}">'
+                      f'{se(str(r.get("vintage_why") or ""))}</span>')
+                out += table_row([name_cell(instrument_name(r.get("ticker")), r.get("ticker")), _er, _cv, _g, se(_gv), _v],
+                                 last=(i == len(er["rows"]) - 1), align=["l", "l", "r", "l", "l", "l"])
+            out += table_end()
+        out += para(se(er.get("line") or ""), muted=True, small=True)
+    br = ct.get("broker_refused")
+    if isinstance(br, dict):
+        out += h3("Ranked companies the broker cannot deal (refused as destinations)")
+        if br.get("rows"):
+            out += table_start(["Company", "Venue", "Broker verdict", "Source Score", "Rank", "Why"],
+                               ["14%", "8%", "16%", "9%", "8%", "45%"], ["l", "l", "l", "r", "r", "l"])
+            for i, r in enumerate(br["rows"]):
+                out += table_row([name_cell(r.get("name") or instrument_name(r.get("ticker")), r.get("ticker")),
+                                  se(str(r.get("venue") or "UNKNOWN")), flag(str(r.get("state") or "UNKNOWN"), "amber"),
+                                  se(str(r.get("source_score") if r.get("source_score") is not None else "\u2014")),
+                                  se("#%s (refused #%s)" % (r.get("deployment_rank", "?"), r.get("broker_refused_rank", "?"))),
+                                  se(str(r.get("why") or "UNKNOWN"))[:400]],
+                                 last=(i == len(br["rows"]) - 1), align=["l", "l", "l", "r", "r", "l"])
+            out += table_end()
+        _lvl = br.get("state") in ("COUNT_MISMATCH", "UNREADABLE", "ABSENT")
+        out += para(("<strong>" + se(br.get("line") or "") + "</strong>") if _lvl else se(br.get("line") or ""),
+                    muted=not _lvl, small=True)
+    return out
+
+
+def build_issuer_windows(d):
+    """ISA-1023 (R15): when each held company next reports - the issuer-review state, the announced date, or the typed
+    expected window (issuer_cadence) with its basis. Renderer only (email_prefill.build_issuer_window_block)."""
+    iw = (d or {}).get("issuer_windows")
+    if not isinstance(iw, dict):
+        return ""
+    out = h3("When each company next reports")
+    if iw.get("rows"):
+        out += table_start(["Company", "Next results", "Date or expected window", "Basis"], ["18%", "20%", "24%", "38%"],
+                           ["l", "l", "l", "l"])
+        for i, r in enumerate(iw["rows"]):
+            st = str(r.get("next_event_state") or "UNKNOWN")
+            if r.get("next_event_date"):
+                when, basis = se(str(r["next_event_date"])), se(str(r.get("resolved_by") or "announced by the issuer"))
+            elif r.get("window_state") == "ESTIMATED_FROM_CADENCE" and r.get("window"):
+                when = "expected %s to %s" % (se(str(r["window"][0])), se(str(r["window"][1])))
+                basis = se(str(r.get("window_basis") or "")) + (" (" + se(", ".join(r.get("window_sources") or [])) + ")"
+                                                               if r.get("window_sources") else "")
+            else:
+                when = se(str(r.get("window_state") or "UNKNOWN"))
+                basis = se(str(r.get("window_basis") or "no window on file"))
+            out += table_row([name_cell(instrument_name(r.get("ticker")), r.get("ticker")),
+                              se(st.replace("_", " ").capitalize()) + f'<br><span style="font-size:11px;color:{C["text_muted"]}">{se(st)}</span>',
+                              when, basis], last=(i == len(iw["rows"]) - 1), align=["l", "l", "l", "l"])
+        out += table_end()
+    out += para(se(iw.get("line") or ""), muted=True, small=True)
+    return out
+
+
 def build_s4(data):
     """Positions under review for sale or consolidation."""
     d = data.get("s4_liquidation_tracker", {})
@@ -896,8 +989,12 @@ def build_s5(data):
     items = d.get("items", [])
     if items:
         out += h3("Growth watchlist &mdash; ranked by Source Score")
-        out += table_start(["#", "Company", "Sector", "Score", "Expected return", "Trend", "Target buy", "Status"],
-                           ["4%", "24%", "13%", "7%", "10%", "10%", "14%", "18%"], ["l", "l", "l", "r", "r", "l", "l", "l"])
+        # ISA-0806/0814 (Raj 09-Dec-2026): the entry level is a REFERENCE level, not a limit; the engine's economic
+        # maximum (receipt, verified at build) is the binding price and sits beside it.
+        out += table_start(["#", "Company", "Sector", "Score", "Expected return", "Trend", "Reference level (not a limit)",
+                            "Engine max price", "Status"],
+                           ["4%", "21%", "11%", "6%", "9%", "9%", "13%", "10%", "17%"],
+                           ["l", "l", "l", "r", "r", "l", "l", "r", "l"])
         for i, it in enumerate(items):
             src = it.get("source_score", "—")
             out += table_row([se(str(it.get("rank", i + 1))), name_cell(it.get("name"), it.get("ticker")),
@@ -905,8 +1002,9 @@ def build_s5(data):
                               f'<strong>{(f"{src:.0f}" if isinstance(src, (int, float)) else se(str(src)))}</strong>',
                               se(str(it.get("expected_return_12_24m", "—"))), se(str(it.get("revision_stage") or "—")),
                               se(it.get("entry_level", "—")),
+                              state_cell(it.get("engine_max") or "NOT_CHECKED (not annotated at build)"),
                               se(it.get("deploy_verdict") or it.get("status", "—"))],
-                             last=(i == len(items) - 1), align=["l", "l", "l", "r", "r", "l", "l", "l"])
+                             last=(i == len(items) - 1), align=["l", "l", "l", "r", "r", "l", "l", "r", "l"])
         out += table_end()
     vci = d.get("vci_sleeve", {}) or {}
     _names = {it.get("ticker"): it.get("name") for it in items if it.get("name")}      # ISA-0898: names, not codes
@@ -995,13 +1093,23 @@ def build_s6(data):
     perf = d.get("performance", [])
     if perf:
         out += h3(se(d.get("performance_header", "Portfolio performance against the benchmark")))
-        out += table_start(["Period", "Your portfolio", "Benchmark", "Difference"], ["46%", "18%", "18%", "18%"],
-                           ["l", "r", "r", "r"])
+        # ⚑ ISA-0964 leg 2 (P10ag R17): two quantities, two names. The X-Ray column is the Morningstar comparator AJ Bell
+        #   prints; the overall ISA benchmark is isa_policy.SELL_OFF_RULE's declared series (the sell-off overall leg).
+        _isa = any("isa_benchmark" in r for r in perf)
+        _hdr = (["Period", "Your portfolio", "X-Ray comparator (Morningstar)", "Difference",
+                 "Overall ISA benchmark (%s)" % (d.get("isa_benchmark_ticker") or "declared"), "vs overall ISA benchmark"]
+                if _isa else ["Period", "Your portfolio", "X-Ray comparator (Morningstar)", "Difference"])
+        _al = ["l", "r", "r", "r", "r", "r"] if _isa else ["l", "r", "r", "r"]
+        out += table_start(_hdr, (["22%", "14%", "17%", "13%", "17%", "17%"] if _isa else ["46%", "18%", "18%", "18%"]), _al)
         for i, r in enumerate(perf):
             _pv = str(r.get("portfolio", ""))
-            out += table_row([se(r.get("period", "")), se(_pv) if re.search(r"\d", _pv) else state_cell(_pv),
-                              se(r.get("benchmark", "")),
-                              se(r.get("alpha", ""))], last=(i == len(perf) - 1), align=["l", "r", "r", "r"])
+            _cells = [se(r.get("period", "")), se(_pv) if re.search(r"\d", _pv) else state_cell(_pv),
+                      se(r.get("benchmark", "")), se(r.get("alpha", ""))]
+            if _isa:
+                _iv = str(r.get("isa_benchmark", "—"))
+                _cells += [se(_iv) if (re.search(r"\d", _iv) or _iv == "—") else state_cell(_iv),
+                           se(r.get("vs_isa_benchmark", "—"))]
+            out += table_row(_cells, last=(i == len(perf) - 1), align=_al)
         out += table_end()
     rows = [(lab, d.get(k), k) for k, lab in _RISK_ROWS if d.get(k)]
     if rows:
@@ -1108,17 +1216,34 @@ def build_s7(data):
                              align=["l", "r", "r", "r", "r", "r", "l", "l", "r", "l"])
         out += table_end()
     out += _summary_lines_html(d, "Price and earnings alerts")
+    out += build_issuer_windows(d)                      # ISA-1023 (R15)
+    ir = d.get("issuer_review") or {}                   # ISA-0996 (R19): every held company reviewed, or why not
+    if ir.get("line"):
+        out += h3("Issuer review of every company you hold")
+        out += para(se(ir["line"]))
+        if ir.get("rows"):
+            out += table_start(["Company", "Review this month", "Capital authority", "Events found", "Next event"],
+                               ["18%", "24%", "22%", "12%", "24%"], ["l", "l", "l", "r", "l"])
+            for i, r in enumerate(ir["rows"]):
+                out += table_row([name_cell(instrument_name(r.get("ticker")), r.get("ticker")), se(r.get("review") or "-"),
+                                  se(r.get("authority") or "-"), se(r.get("events") or "-"), se(r.get("next_event") or "-")],
+                                 last=(i == len(ir["rows"]) - 1), align=["l", "l", "l", "r", "l"])
+            out += table_end()
     hu = d.get("held_underwriting") or {}
     if hu.get("rows"):
         out += h3("What we expected at purchase, and what we expect now")
-        out += table_start(["Company", "Expected return at purchase", "Expected now", "Change", "Thesis", "Status"],
-                           ["16%", "17%", "15%", "18%", "18%", "16%"], ["l", "r", "r", "l", "l", "l"])
+        # ISA-1064: the screen estimate is the ADDITIVE diagnostic; the engine ER12 is the authorised quantity
+        out += table_start(["Company", "Screen estimate at purchase (additive)", "Screen estimate now (additive)",
+                            "Engine ER12 now", "Change", "Thesis", "Status"],
+                           ["14%", "14%", "13%", "15%", "15%", "15%", "14%"], ["l", "r", "r", "r", "l", "l", "l"])
         for i, r in enumerate(hu["rows"]):
             out += table_row([name_cell(instrument_name(r.get("ticker")) or next(
                                   (h.get("name") for h in holdings if h.get("ticker") == r.get("ticker")), None), r.get("ticker")),
-                              state_cell(r.get("original")), state_cell(r.get("current")), state_cell(r.get("delta")),
+                              state_cell(r.get("original")), state_cell(r.get("current")),
+                              state_cell(r.get("engine_er12") or "NOT_CHECKED (not annotated at build)"),
+                              state_cell(r.get("delta")),
                               state_cell(r.get("thesis")), state_cell(r.get("validity"))],
-                             last=(i == len(hu["rows"]) - 1), align=["l", "r", "r", "l", "l", "l"])
+                             last=(i == len(hu["rows"]) - 1), align=["l", "r", "r", "r", "l", "l", "l"])
         out += table_end()
         if hu.get("line"):
             out += para(se(hu["line"]), muted=True, small=True)
@@ -1259,8 +1384,10 @@ def build_s8(data):
                 bands = "comparison bands UNAVAILABLE this run"
             rows.append(("Funds: weighted average return", _res(sa.get("result")), se(sa.get("value", "")), se(bands)))
         if sb:
+            # ⚑ ISA-0161 (07-Dec-2026): the cell is the prefill's DERIVED band text (or the withheld forward test) -
+            #   Run_Context: never restate 18/15. A pre-ISA-0161 email_data has no compared_with: say so, no literal.
             rows.append(("Shares: aggregate return", _res(sb.get("result")), se(sb.get("value", "")),
-                         "the 18% target for the share sleeve"))
+                         se(sb.get("compared_with") or "the anchor-derived share-sleeve band (A19)")))
         if sc:
             rows.append(("Whole ISA: expected return", _res(sc.get("result")), se(sc.get("value", "")),
                          se(sc.get("anchor_note", "the required return"))))
@@ -1269,8 +1396,9 @@ def build_s8(data):
             out += table_row(list(r), last=(i == len(rows) - 1), align=["l", "l", "l", "l"])
         out += table_end()
         if str(sa.get("fund_cache_status", "")).upper() == "DEGRADED":
-            out += para(f'<strong style="color:{C["red"]}">&#9888; fund return data DEGRADED</strong> &mdash; the fund and '
-                        f'whole-ISA verdicts are low-confidence until the fund return cache is refreshed.', small=True)
+            out += para(f'<strong style="color:{C["red"]}">&#9888; fund return corroborator DEGRADED</strong> &mdash; one or '
+                        f'more funds\' price history is not up to date, so their 3-year comparison figure is missing or old '
+                        f'(the funds are named in the warnings). The verdicts above do not use it.', small=True)
         att = sc.get("attribution") or []
         if att:
             out += table_start(["Holding", "Weight", "Expected", "Pull on the required return"], None, ["l", "r", "r", "r"])
@@ -1359,6 +1487,9 @@ def build_s11(data):
     out = ""
     if d.get("override_summary"):
         out += labelled("Overrides of the framework:", se(d["override_summary"]))
+    for _l819 in d.get("override_records_lines") or []:          # ISA-0819 (P10ag R17): reasons verbatim, prompts WARN
+        _t819 = se(_l819.get("text", ""))
+        out += para(("<strong>%s</strong>" % _t819) if _l819.get("severity") == "warn" else _t819, small=True)
     impact = {"XL": (C["impact_xl_bg"], C["impact_xl_fg"]), "L": (C["impact_l_bg"], C["impact_l_fg"]),
               "M": (C["impact_m_bg"], C["impact_m_fg"]), "S": (C["impact_s_bg"], C["impact_s_fg"]),
               "XS": (C["impact_xs_bg"], C["impact_xs_fg"])}
@@ -1780,12 +1911,17 @@ def render_return_history(rh):
     out = h3("How each holding has performed")
     out += table_start(["Holding", "1 month", "3 months", "6 months", "This year", "1 year", "3 years a yr",
                         "5 years a yr"], ["24%"] + ["10.8%"] * 7, ["l"] + ["r"] * 7)
-    conflicts, na = [], 0
+    conflicts, na, basis = [], 0, []
     for i, r in enumerate(rows):
         cells = [name_cell(r.get("name"), r.get("code"))]
         for w in _RH_WINDOWS:
             c = (r.get("cells") or {}).get(w) or {}
-            if c.get("state") == "OK":
+            if c.get("state") == "OK" and c.get("xray_check") == "BASIS_DIFFERENCE_DECLARED":      # ISA-0901
+                _bx = c.get("xray") or {}
+                basis.append((r.get("name") or r.get("code"), w, c.get("value"), _bx.get("value"),
+                              _bx.get("basis_declaration") or {}))
+                cells.append(f'{_pct(c.get("value"))}<sup style="color:{C["text_muted"]}">&sect;</sup>')
+            elif c.get("state") == "OK":
                 cells.append(_pct(c.get("value")))
             elif c.get("state") == "SOURCE_CONFLICT":
                 conflicts.append((r.get("name") or r.get("code"), w, c.get("why")))
@@ -1799,6 +1935,17 @@ def render_return_history(rh):
     if na:
         note += " n/a = no price history on file for that period (not zero)."
     out += para(note, muted=True, small=True)
+    if basis:
+        _bdn = sorted({b[0] for b in basis})
+        out += para(f'&sect; marks a figure where the X-Ray is measured on a DECLARED different basis (ISA-0901): '
+                    f'{se(", ".join(_bdn))}. Our figure is shown; the X-Ray figure is listed beside it below - both kept, never '
+                    f'blended.', small=True)
+        out += details("Declared basis differences in detail", "".join(
+            para(f"{se(n)} ({se(w)}): ours {_pct(v)} ({se(str(bd.get('golden') or ''))}) vs X-Ray {_pct(xv)} "
+                 f"({se(str(bd.get('xray') or ''))}); best-fit strike {se(str(bd.get('best_fit_date') or ''))} residual "
+                 f"{se(str(bd.get('residual_pp')))}pp within the declared {se(str(bd.get('max_residual_pp')))}pp "
+                 f"({se(str(bd.get('declared_by') or ''))} {se(str(bd.get('declared_on') or ''))})", muted=True, small=True)
+            for n, w, v, xv, bd in basis))
     if conflicts:
         names = sorted({c[0] for c in conflicts})
         out += para(f'{flag("Sources disagree", "amber")} &Dagger; marks a figure where our price history and AJ Bell&#39;s '
@@ -1855,6 +2002,7 @@ def _chapter_html(key, data, rm):
         out += h3("How this month&#39;s money is used") + build_s2(data)
         if (data.get("s3_investment_cases") or []):
             out += h3("The investment case for each decision") + s3_d
+        out += build_s3_case_tables(data)                # ISA-0988 / ISA-0726 (R15)
         anc = (data.get("meta") or {}).get("anchor_line")
         if anc:
             out += details("Target and contribution status (technical)", para(se(anc), small=True))
@@ -1956,8 +2104,8 @@ def _contents(warn):
             + para("Numbers in brackets are items flagged for your attention in that chapter.", muted=True, small=True))
 
 
-def build_report_page(data, title=None):
-    """The report as a complete web page (published privately, or attached when the run cannot publish)."""
+def build_report_page_inline(data, title=None):
+    """The report page with every style inline (the pre-ISA-1001 form; kept as the parity reference)."""
     meta = data.get("meta", {}) or {}
     t = title or email_subject_for(meta)
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -1965,6 +2113,113 @@ def build_report_page(data, title=None):
             f"<title>{se(t)}</title></head>\n"
             f'<body style="margin:0;background:{C["bg_outer"]};color:{C["text"]}">\n'
             + build_report_body(data) + "</body></html>\n")
+
+
+def build_report_page(data, title=None):
+    """The report as a complete web page (published privately every month, also attached - Raj 06-Dec-2026).
+    ISA-1001: ONE <style> block, not inline styles - the page is a page, not a mail body."""
+    return classify_report_styles(build_report_page_inline(data, title))[0]
+
+
+# ---------------------------------------------------------------------------
+# ISA-1001 (06-Dec-2026): the full report's styles move into ONE <style> block. The Dec-2026 page was 515,892
+# bytes, 75% of it 2,792 repeated inline style strings (172 distinct), so the review could not read it to publish
+# it. The transform is mechanical and text-neutral: each distinct style becomes a class (frequency-ordered short
+# names); the commonest style of a tag that is ALWAYS styled becomes that tag's classless default
+# (`td:not([class])`); class rules are grouped per declaration unless a class sets overlapping properties
+# (shorthand + longhand), which keeps its own ordered rule. No other stylesheet exists, so specificity is moot.
+# ---------------------------------------------------------------------------
+REPORT_PAGE_BUDGET = 160 * 1024          # bytes; the full report page (Raj-approved ISA-1001 budget)
+_STYLE_ATTR_RE = re.compile(r'(<([a-zA-Z][a-zA-Z0-9]*)\b[^<>]*?)\sstyle="([^"]*)"')
+_PAGE_TAG_RE = re.compile(r'<([a-zA-Z][a-zA-Z0-9]*)\b([^<>]*)>')
+
+
+def _css_decls(s):
+    return [d.strip() for d in str(s).split(";") if d.strip()]
+
+
+def _css_overlap(decls):
+    props = [d.split(":", 1)[0].strip().lower() for d in decls]
+    if len(set(props)) != len(props):
+        return True
+    return any(b != a and b.startswith(a + "-") for a in props for b in props)
+
+
+def _cls_name(i):
+    a, s = "abcdefghijklmnopqrstuvwxyz", ""
+    while True:
+        s = a[i % 26] + s
+        i = i // 26 - 1
+        if i < 0:
+            return s
+
+
+def classify_report_styles(html):
+    """-> (html_with_one_style_block, stats). Text-neutral; refuses (returns the input) on a page that already
+    carries a class attribute or a <style> block, because the transform assumes it owns the cascade."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('build_monthly_isa_email', 'classify_report_styles')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
+    if re.search(r'\sclass="', html) or "<style" in html.lower() or "</head>" not in html:
+        return html, {"state": "SKIPPED", "why": "page already has class/style markup or no </head>"}
+    per_tag, unstyled = {}, {}
+    for t, attrs in _PAGE_TAG_RE.findall(html):
+        t = t.lower()
+        m = re.search(r'\sstyle="([^"]*)"', attrs)
+        if m:
+            per_tag.setdefault(t, {}).setdefault(m.group(1), 0)
+            per_tag[t][m.group(1)] += 1
+        else:
+            unstyled[t] = unstyled.get(t, 0) + 1
+    default = {}
+    for t, c in per_tag.items():
+        s, n = max(c.items(), key=lambda kv: (kv[1], kv[0]))
+        if not unstyled.get(t) and n >= 2:
+            default[t] = s
+    freq = {}
+    for t, c in per_tag.items():
+        for s, n in c.items():
+            if default.get(t) != s:
+                freq[s] = freq.get(s, 0) + n
+    names = {s: _cls_name(i) for i, (s, _n) in enumerate(sorted(freq.items(), key=lambda kv: (-kv[1], kv[0])))}
+
+    def _repl(m):
+        tag, sty = m.group(2).lower(), m.group(3)
+        if default.get(tag) == sty:
+            return m.group(1)
+        return m.group(1) + ' class="%s"' % names[sty]
+    body = _STYLE_ATTR_RE.sub(_repl, html)
+    rules = ["%s:not([class]){%s}" % (t, ";".join(_css_decls(s))) for t, s in sorted(default.items())]
+    grouped = {}
+    for s, c in sorted(names.items(), key=lambda kv: kv[1]):
+        d = _css_decls(s)
+        if _css_overlap(d):
+            rules.append(".%s{%s}" % (c, ";".join(d)))
+        else:
+            for x in d:
+                grouped.setdefault(x, []).append("." + c)
+    rules += ["%s{%s}" % (",".join(sel), x) for x, sel in grouped.items()]
+    out = body.replace("</head>", "<style>" + "".join(rules) + "</style></head>", 1)
+    return out, {"state": "CLASSIFIED", "distinct_styles": len(names) + len(default), "classes": len(names),
+                 "tag_defaults": sorted(default), "bytes_before": len(html.encode()), "bytes_after": len(out.encode())}
+
+
+def report_visible_text(html):
+    """What a reader sees: <head>/<style>/<script> dropped, tags removed, entities decoded, whitespace collapsed."""
+    import html as _h
+    s = re.sub(r"(?is)<head\b.*?</head>|<style\b.*?</style>|<script\b.*?</script>", " ", str(html))
+    return re.sub(r"\s+", " ", _h.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
+
+
+def report_page_check(old_html, new_html, budget=REPORT_PAGE_BUDGET):
+    """ISA-1001 acceptance on one render: visible text identical, tag sequence identical, within budget."""
+    n = len(new_html.encode())
+    tags = lambda h: [t.lower() for t, _a in _PAGE_TAG_RE.findall(re.sub(r"(?is)<style\b.*?</style>", "", h))]
+    tp, sp = report_visible_text(old_html) == report_visible_text(new_html), tags(old_html) == tags(new_html)
+    return {"bytes": n, "budget": budget, "within_budget": n <= budget, "text_parity": tp, "tag_parity": sp,
+            "ok": n <= budget and tp and sp}
 
 
 # ---------------------------------------------------------------------------
@@ -2482,6 +2737,15 @@ def main():
                 _have = {ln.get("key") for ln in _new}
                 _new += [ln for ln in (data[_sec].get("summary_lines") or []) if ln.get("key") not in _have]
                 data[_sec]["summary_lines"] = _new
+            # ⚑ R15 (P10ad 09-Dec-2026): ISA-0726 refused names + ISA-1023 next-results windows, read from the run's own
+            #   artefacts at build time (renderer only, R20.2; ISA-0447 artefact-field disposition in email_prefill)
+            data.setdefault("s3_case_tables", {})["broker_refused"] = _ep_uw.build_broker_refused_block(_s9bt or None)
+            try:
+                with open(os.path.join(_dir, f"issuer_reviews_{_month}.json"), encoding="utf-8") as _irf1023:
+                    _ir1023 = json.load(_irf1023)
+            except Exception:                                           # noqa: BLE001
+                _ir1023 = None
+            data["s7_stock_sleeve"]["issuer_windows"] = _ep_uw.build_issuer_window_block(_ir1023, _month)
             # ⚑ ISA-0900: the account statement measures, from the FINAL run context (renderer only, R20.2)
             if _smi.get("report_measures") or \
                     (data.get("s6_portfolio_snapshot") or {}).get("report_measures", {}).get("state") in (None, "ABSENT"):
@@ -2543,6 +2807,16 @@ def main():
                 "absent_line": ("NOT COMPUTED — the ISA-0698 judgement pass is not applied to this "
                                 "record, so the router plan is unjudged and no new stock capital "
                                 "may be placed from it.")}
+            import email_prefill as _ep_r15                                  # ISA-0988 (R15): named, never silent
+            data.setdefault("s3_case_tables", {})["er12_cases"] = _ep_r15.build_er12_case_table(
+                None, None, "NOT_CHECKED - judgement gate overridden; the receipt is not read for an unjudged plan")
+            _s7o = data.setdefault("s7_stock_sleeve", {})                   # R16: named NOT_CHECKED, never silent
+            if _s7o.get("held_underwriting"):
+                _s7o["held_underwriting"] = _ep_r15.annotate_held_er12(_s7o["held_underwriting"], None,
+                                                                       "NOT_CHECKED - judgement gate overridden")
+            _s5o = data.setdefault("s5_watchlist", {})
+            if _s5o.get("items"):
+                _s5o["items"] = _ep_r15.annotate_s5_engine_max(_s5o["items"], None, "NOT_CHECKED - judgement gate overridden")
         else:
             import email_prefill as _ep
             _cds = (_rc.get("summary") or {}).get("capital_destination") or {}
@@ -2605,6 +2879,23 @@ def main():
             _blk["concentration_line"] = _ep.concentration_line(_cde_sum, _rd465)
             _blk["switch_contest_line"] = _ep.switch_contest_line(_cde_sum)                # ISA-0621
             _blk["appetite_guard_line"] = _ep.appetite_guard_line(_cde_sum)                # P-D ISA-0887/0888
+            # ⚑ R15 (P10ad, ISA-0988): the Step 10.0b case table from the receipt that VERIFIES now (renderer only)
+            try:
+                with open(os.path.join(os.path.dirname(os.path.abspath(args.data)), f"horizon_value_{_cde_month}.json"),
+                          encoding="utf-8") as _hvf988:
+                    _hv988 = json.load(_hvf988)
+            except Exception:                                           # noqa: BLE001
+                _hv988 = None
+            data.setdefault("s3_case_tables", {})["er12_cases"] = _ep.build_er12_case_table(
+                _cdv.get("receipt") if _cdv.get("state") == "VALID" else None, _hv988, _cdv.get("state"))
+            # ⚑ R16 (P10ae): ISA-1064 held ER12 + ISA-0806/0814 economic max, from the receipt that VERIFIES now
+            _rc16 = _cdv.get("receipt") if _cdv.get("state") == "VALID" else None
+            _s7_16 = data.setdefault("s7_stock_sleeve", {})
+            if _s7_16.get("held_underwriting"):
+                _s7_16["held_underwriting"] = _ep.annotate_held_er12(_s7_16["held_underwriting"], _rc16, _cdv.get("state"))
+            _s5_16 = data.setdefault("s5_watchlist", {})
+            if _s5_16.get("items"):
+                _s5_16["items"] = _ep.annotate_s5_engine_max(_s5_16["items"], _rc16, _cdv.get("state"))
             data.setdefault("meta", {})["capital_decision_engine"] = {
                 "verification": _cdv.get("state"), "receipt_id": (_cde_sum or {}).get("receipt_id"),
                 "state": (_cde_sum or {}).get("state"), "authority": (_cde_sum or {}).get("engine_authority")}
@@ -2621,6 +2912,27 @@ def main():
         print("  §7.6.2 conviction gate: SKIPPED — month label could not be inferred; "
               "pass --month to enforce it.")
 
+    # ⚑ ISA-0996 (P10ah R19; Raj 05-Dec 'my held stocks should be thoroughly reviewed every month, without fail'): the build
+    #   REFUSES (exit 5, no body written) unless every held direct stock carries a Step 5.0 issuer review or a typed
+    #   exception - the SAME verdict Checkpoint-D tick 16 reads. --allow-placeholders (SHADOW/rehearsal, never a send)
+    #   may build, stamped NOT sendable. --allow-unrecorded-conviction is NOT an override for this gate.
+    if _month:
+        try:
+            import issuer_freshness as _if96
+            _irv96 = _if96.review_completeness(_month, here=os.path.dirname(os.path.abspath(args.data)))
+        except Exception as _e96:                                       # noqa: BLE001
+            _irv96 = {"state": "UNREADABLE", "ok": False, "why": "%s: %s" % (type(_e96).__name__, _e96)}
+        import email_prefill as _ep96
+        data.setdefault("s7_stock_sleeve", {})["issuer_review"] = _ep96.build_issuer_review_table(_irv96)
+        print("  ISA-0996 held issuer review: %s" % data["s7_stock_sleeve"]["issuer_review"]["line"][:200])
+        if not _irv96.get("ok"):
+            if not args.allow_placeholders:
+                print("ERROR (ISA-0996): held-book issuer review %s - %s. Run Step 5.0 for every held direct stock "
+                      "(issuer_freshness.py --write-reviews) or record a typed exception (--add-exception). "
+                      "No email body was written." % (_irv96.get("state"), _irv96.get("why")))
+                sys.exit(5)
+            print("  ISSUER REVIEW GAP ALLOWED (--allow-placeholders): SHADOW/rehearsal build - NOT sendable.")
+            data.setdefault("meta", {})["issuer_review_gate"] = "NOT SENDABLE - held issuer review %s" % _irv96.get("state")
     # ⚑ ISA-0904 (Raj 26-Oct-2026): the cash-fund sale that funds the FINAL decided purchases - computed by
     #   mmf_funding (not by this renderer) from the run's portfolio snapshot, the D23 reserve and the drawdown
     #   reservation, at build time because the review's decisions are final only now.
@@ -2678,12 +2990,17 @@ def main():
         print("  NARRATIVE GAPS ALLOWED (--allow-placeholders): SHADOW/rehearsal build - NOT sendable.")
     lean_rep = {}
     if args.lean:
+        _old1001 = build_report_page_inline(data)
+        _page1001 = classify_report_styles(_old1001)[0]
+        _chk1001 = report_page_check(_old1001, _page1001)
         with open(full_path, "w", encoding="ascii", errors="xmlcharrefreplace") as f:
-            f.write(build_report_page(data))
+            f.write(_page1001)
         body, lean_rep = build_lean_body(data, budget=args.max_bytes, full_path=full_path,
                                          report_url=args.report_url)
         lean_rep["full_report"] = full_path
         lean_rep["narrative_issues"] = len(_ni)
+        lean_rep["full_page"] = _chk1001                     # ISA-1001: the page's own budget + parity
+        lean_rep["full_bytes"] = _chk1001["bytes"]
     else:
         body = full_body
 
@@ -2721,6 +3038,13 @@ def main():
               "" if _wc.get("ok", True) else "  \u2691 MISMATCH %s - do not send this copy" % (_wc.get("missing") or [])))
         print(f"  BRIEF: {lean_rep['bytes_final']:,} bytes (report {lean_rep['full_bytes']:,}); budget "
               f"{args.max_bytes:,} -> {'WITHIN' if lean_rep['within_budget'] else 'OVER'}")
+        print("  REPORT page (ISA-1001): %s bytes, budget %s -> %s; visible text %s, tags %s" % (
+              format(_chk1001["bytes"], ","), format(_chk1001["budget"], ","),
+              "WITHIN" if _chk1001["within_budget"] else "OVER",
+              "IDENTICAL" if _chk1001["text_parity"] else "DIFFERS", "IDENTICAL" if _chk1001["tag_parity"] else "DIFFER"))
+        if not _chk1001["ok"]:
+            print("  \u2691 REPORT PAGE FAILS ISA-1001 (over budget or not text-identical) - attach it, do not publish "
+                  "a page you have not read; raise it")
         print(f"  REPORT page written to {full_path}"
               + (f" (brief links to {args.report_url})" if args.report_url else " (brief says: attached)"))
         if not lean_rep["within_budget"]:
@@ -2763,6 +3087,21 @@ def _engine_summary_for_render(bundle_sum, verification, summarise):
 def _selftest():
     """Renderer must-fires and negative controls (ISA-0722/0727/0793/0795/0804/0816/0642/0898/0900)."""
     import email_prefill as _ep
+    _h819 = build_s11({"s11_retrospective": {"override_records_lines": [
+        {"text": "A13 override record: ABCL - 'met its thesis'", "severity": "info"},
+        {"text": "A13 OVERRIDE REASON REQUIRED: ONT", "severity": "warn"}]}})
+    assert "met its thesis" in _h819 and "<strong>A13 OVERRIDE REASON REQUIRED: ONT</strong>" in _h819, \
+        "MUST-FIRE ISA-0819: s11 renders the override reasons and emphasises a pending prompt"
+    # ISA-0964 leg 2 (P10ag R17): the X-Ray column is named as the X-Ray comparator; the declared benchmark has its own
+    _h964 = build_s6({"s6_portfolio_snapshot": {"isa_benchmark_ticker": "VUAG.L", "performance": [
+        {"period": "YTD", "portfolio": "+19.28%", "benchmark": "+10.75%", "alpha": "+8.53%", "isa_benchmark": "+10.89%",
+         "vs_isa_benchmark": "+8.39%"}]}})
+    assert "X-Ray comparator (Morningstar)" in _h964 and "Overall ISA benchmark (VUAG.L)" in _h964 and "+10.89%" in _h964, \
+        "MUST-FIRE ISA-0964: s6 shows the declared overall ISA benchmark beside the labelled X-Ray comparator"
+    _n964 = build_s6({"s6_portfolio_snapshot": {"performance": [{"period": "YTD", "portfolio": "+1%", "benchmark": "+2%",
+                                                                   "alpha": "-1%"}]}})
+    assert "Overall ISA benchmark" not in _n964 and "X-Ray comparator (Morningstar)" in _n964, \
+        "NEGATIVE CONTROL ISA-0964: no declared-benchmark measurement -> no invented column; the X-Ray column keeps its name"
     # ISA-0804 — the engine receipt line reaches the rendered router section (renderer, not engine)
     _h804 = _render_capital_router({"capital_router": {"split_line": "x",
                                                        "decision_engine_line": "Capital decision engine (ISA-0804, SHADOW, receipt CDR-T)"}})
@@ -2788,6 +3127,17 @@ def _selftest():
     assert "NOT_CAPTURED_CONTEMPORANEOUSLY" in html and "MISSING_ROW" in html and "UWC-z" in html, (
         "⚑ MUST-FIRE: every held row reaches section 7 with its STATE", html[:300])
     assert "Not recorded at purchase" in html, "ISA-0898: the state code carries its plain label"
+    # R16 (P10ae): ISA-1064 engine ER12 column + ISA-0806/0814 reference level and engine max in s5
+    _blk16 = _ep.annotate_held_er12(blk, {"dossiers": {"ZZZ": {"er12": {"state": "VALID", "central_local": 0.4243}}}}, "VALID")
+    _h16 = build_s7({"s7_stock_sleeve": {"held_underwriting": _blk16}})
+    assert "Engine ER12 now" in _h16 and "42.4% (VALID)" in _h16 and "Screen estimate now (additive)" in _h16, \
+        "⚑ MUST-FIRE ISA-1064: the engine ER12 renders beside the labelled additive estimate"
+    assert "NOT_CHECKED" in html, "NEGATIVE CONTROL ISA-1064: an unannotated block names NOT_CHECKED, never a blank"
+    _s516 = build_s5({"s5_watchlist": {"items": _ep.annotate_s5_engine_max(
+        [{"ticker": "ONTO", "name": "Onto", "entry_level": "$235.00", "source_score": 79.0}],
+        {"dossiers": {"ONTO": {"entry": {"economic_max_price_major": 272.3918}}}}, "VALID")}})
+    assert "Reference level (not a limit)" in _s516 and "272.39" in _s516 and "Target buy" not in _s516, \
+        "⚑ MUST-FIRE ISA-0806: s5 shows the reference level beside the engine max, no 'Target buy'"
     none = build_s7({"s7_stock_sleeve": {}})
     assert "What we expected at purchase" not in none, (
         "NEGATIVE CONTROL: no block -> no table (an empty table would read as 'all clean')")
@@ -2823,6 +3173,15 @@ def _selftest():
     _m = _ins793.getsource(main)
     assert "sys.exit(3)" in _m and _m.index("unfilled_placeholders(full_body)") < _m.index("open(args.output, \"w\""), \
         "ISA-0793: the gate runs BEFORE the email body file is written"
+    assert "sys.exit(5)" in _m and _m.index("review_completeness(_month") < _m.index("open(args.output, \"w\""), \
+        "MUST-FIRE ISA-0996: the held issuer-review gate refuses BEFORE any body is written"
+    _s7_96 = build_s7({"s7_stock_sleeve": {"issuer_review": {"line": "Held issuer review (ISA-0996): 6 of 7", "rows": [
+        {"ticker": "QBTS", "review": "UNREVIEWED: ISSUER_SOURCES_UNREACHABLE", "authority": "top-ups blocked until reviewed",
+         "events": "-", "next_event": "-"}]}}})
+    assert "UNREVIEWED: ISSUER_SOURCES_UNREACHABLE" in _s7_96 and "Issuer review of every company you hold" in _s7_96, \
+        "MUST-FIRE ISA-0996: s7 renders the per-name review table"
+    assert "Issuer review of every company you hold" not in build_s7({"s7_stock_sleeve": {}}), \
+        "NEGATIVE CONTROL ISA-0996: no verdict (unknown month) renders no table"
     assert "sys.exit(4)" in _m and _m.index("narrative_issues(data)") < _m.index("open(args.output, \"w\""), \
         "ISA-0898: the narrative gate runs BEFORE the email body file is written"
     # ── ISA-0642 / ISA-0898: the brief carries every warning row of the report ─────────────
@@ -2900,6 +3259,52 @@ def _selftest():
         and "UNVERIFIED_FLOWS" in [r["portfolio"] for r in _s6["performance"]], ("MUST-FIRE ISA-0642 (6) renderer", _s6)
     assert "ABSENT" in _ep.apply_account_return({}, None)["account_return_line"], "NEGATIVE CONTROL ISA-0642 (6): absent is stated"
     assert _ep.apply_report_measures({}, None)["report_measures"]["state"] == "ABSENT", "NEGATIVE CONTROL ISA-0900 feed"
+    # ── ISA-1001: the full page - one <style> block, text-identical, within budget ──
+    _fx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests_jul2026", "fixtures",
+                       "isa1001_dec2026_full_page.html")
+    _old = open(_fx, encoding="ascii").read()
+    _new, _st = classify_report_styles(_old)
+    _ck = report_page_check(_old, _new)
+    assert _st["state"] == "CLASSIFIED" and _ck["ok"] and _new.count("<style>") == 1 and ' style="' not in _new, \
+        ("MUST-FIRE ISA-1001: the Dec-2026 render becomes one <style> block, text- and tag-identical, <= 160 KiB", _ck, _st)
+    assert not report_page_check(_old, _old)["within_budget"], \
+        "NEGATIVE CONTROL ISA-1001: the 516 KB inline render FAILS the budget"
+    assert not report_page_check(_old, _new.replace("Decision", "Decisioh", 1))["text_parity"], \
+        "NEGATIVE CONTROL ISA-1001: one changed visible character FAILS parity"
+    assert classify_report_styles(_new)[1]["state"] == "SKIPPED", "ISA-1001: the transform never re-runs on its own output"
+    _pp = build_report_page({"meta": {"run_month_label": "Dec 2026"}})
+    assert "<style>" in _pp and ' style="' not in _pp, "MUST-FIRE ISA-1001: build_report_page emits the class form"
+    _bb = build_lean_body({"meta": {"run_month_label": "Dec 2026"}})[0]
+    assert ' style="' in _bb and "<style>" not in _bb, "NEGATIVE CONTROL ISA-1001: the BRIEF keeps inline styles (mail clients)"
+    # ── R15 (P10ad 09-Dec-2026): ISA-0726 / ISA-0988 / ISA-1023 renderers reach the report ──
+    _s9r = {"_meta": {"broker_dealability": {"state": "OK", "n_rows": 47, "n_dealable_online": 46, "n_refused_from_deployable_stack": 1}},
+            "broker_refused": [{"ticker": "ALE.WA", "broker_venue": "WSE", "broker_dealability": "NOT_DEALABLE_ONLINE", "source_score": 72.8,
+                                "deployment_rank": 6, "broker_refused_rank": 1, "broker_dealability_why": "venue WSE NON_ONLINE"}]}
+    _d15 = {"s3_case_tables": {"broker_refused": _ep.build_broker_refused_block(_s9r),
+                               "er12_cases": _ep.build_er12_case_table(
+                                   {"receipt_id": "CDR-R15", "state": "RESEARCH_PENDING", "case_scope": {"required_full_cases": ["MU"]},
+                                    "dossiers": {"MU": {"er12": {"state": "REVIEW_REQUIRED", "central_local": 0.285, "hurdle_pct": 15.7,
+                                                                 "hv_case_id": "HV-M", "guidance": {"state": "APPLIED", "before_pct": 20.0,
+                                                                 "after_pct": 25.0, "rows": [{"verdict": "ADMITTED"}]}}}}},
+                                   {"cases": [{"case_id": "HV-M", "method_version": "HV-1.4", "vintage": {"state": "STALE_TRAILING", "why": "newer report"}}]},
+                                   "VALID")}}
+    _h15 = build_s3_case_tables(_d15)
+    assert "ALE.WA" in _h15 and "NOT_DEALABLE_ONLINE" in _h15 and "#6 (refused #1)" in _h15, "⚑ MUST-FIRE ISA-0726: refused name in the Step 10 tables"
+    assert "+20.0% \u2192 +25.0%" in _h15 and "Superseded statements" in _h15 and "CDR-R15" in _h15 \
+        and "+28.5% vs +15.7%" in _h15, \
+        "⚑ MUST-FIRE ISA-0988: guidance before->after and the vintage render in the 10.0b case table"
+    assert "ALE.WA" in _chapter_html("decision", dict(_d15, s1_decision_summary={}, s2_capital_allocation={}), None), \
+        "⚑ MUST-FIRE R15: the case tables reach the decision chapter"
+    assert build_s3_case_tables({}) == "", "R15 NEGATIVE CONTROL: no blocks, nothing invented"
+    _nr = build_s3_case_tables({"s3_case_tables": {"er12_cases": _ep.build_er12_case_table(None, None, "STALE")}})
+    assert "NOT rendered" in _nr and "<table" not in _nr, "ISA-0988 NEGATIVE CONTROL: unverified receipt -> refusal line only"
+    _iw15 = {"issuer_windows": _ep.build_issuer_window_block({"reviews": [
+        {"ticker": "COCO", "next_event_state": "NOT_YET_ANNOUNCED", "expected_window": {"state": "ESTIMATED_FROM_CADENCE",
+         "window": ["2027-02-18", "2027-03-07"], "source_event_ids": ["E1", "E2"], "why": "cadence"}},
+        {"ticker": "MU", "next_event_state": "ANNOUNCED", "next_event_date": "2026-12-17", "expected_window": None}]})}
+    _hw = build_s7({"s7_stock_sleeve": _iw15})
+    assert "expected 2027-02-18 to 2027-03-07" in _hw and "2026-12-17" in _hw, "⚑ MUST-FIRE ISA-1023: window and announced date in s7"
+    assert "When each company next reports" not in build_s7({"s7_stock_sleeve": {}}), "ISA-1023 NEGATIVE CONTROL: no block, no table"
     print("build_monthly_isa_email selftest OK (router/receipt/approval/subject/placeholder gates; ISA-0642 brief carries "
           "every report warning; ISA-0898 narrative gate, price range, names-first, red negatives, no None, correlation "
           "dump gone; ISA-0900 account statement)")

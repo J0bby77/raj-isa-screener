@@ -44,6 +44,13 @@ def _today() -> str:
 
 ANALYSIS_RECEIPT_REL = os.path.join("Dashboard", "state", "analysis_receipts")
 ANALYSIS_ACCEPTED, ANALYSIS_REFUSED = "ACCEPTED", "REFUSED"
+# ⚑ ISA-1033 B (P10z R11, 08-Dec-2026; Raj 'B + C'): VERSIONED anchor schemes. v1 (every receipt before R11) hashes WHOLE
+#   files, so any edit to a parameter's home or a reader module staled the analysis. v2 hashes what the analysis rests on:
+#   `pval:<P>` = the parameter's assigned VALUE (AST) in its CAPITAL_GATING home; `fn:<module>` = the module's top-level
+#   statements that reference a parameter in scope (whole-file `src:` when none, or when the analysis names no parameter).
+#   A receipt is always re-checked with ITS OWN scheme (absent = v1), so no existing receipt is silently re-staled.
+ANCHOR_SCHEME = "v2"
+ANCHOR_SCHEMES = ("v1", "v2")
 CONCLUSION_STATES = ("RECOMMEND", "NO_CHANGE", "INSUFFICIENT_EVIDENCE", "REFUSED_FOR_POWER",
                      "ACCUMULATE_DATA_FIRST")
 ML_DISPOSITIONS = ("NOT_SUITABLE", "DEFER_ACCUMULATE_DATA", "RESEARCH_CANDIDATE", "BUILD_CANDIDATE")  # R8.6 - one vocabulary
@@ -228,7 +235,42 @@ def analysis_fingerprint(doc: dict) -> str:
     return hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def _anchor_digests(intersects: dict, root: str) -> Dict[str, str]:
+def _v2_param_value(path: str, name: str) -> str:
+    import ast as _ast
+    try:
+        tree = _ast.parse(open(path, encoding="utf-8").read())
+    except OSError:
+        return "ABSENT"
+    except SyntaxError:
+        return "UNPARSEABLE"
+    val = None
+    for n in tree.body:
+        if isinstance(n, _ast.Assign) and any(isinstance(t, _ast.Name) and t.id == name for t in n.targets):
+            val = _ast.unparse(n.value)
+        elif isinstance(n, _ast.AnnAssign) and isinstance(n.target, _ast.Name) and n.target.id == name and n.value is not None:
+            val = _ast.unparse(n.value)
+    return hashlib.sha256(val.encode("utf-8")).hexdigest() if val is not None else "NOT_ASSIGNED"
+
+
+def _v2_reader_digest(path: str, names) -> Optional[str]:
+    """sha256 of the module's top-level statements that reference any of `names` (None when none do)."""
+    import ast as _ast
+    try:
+        text = open(path, encoding="utf-8").read()
+        tree = _ast.parse(text)
+    except (OSError, SyntaxError):
+        return None
+    segs = []
+    for node in tree.body:
+        for sub in _ast.walk(node):
+            if (isinstance(sub, _ast.Name) and sub.id in names) or (isinstance(sub, _ast.Attribute) and sub.attr in names) \
+                    or (isinstance(sub, _ast.Constant) and isinstance(sub.value, str) and sub.value in names):
+                segs.append(_ast.get_source_segment(text, node) or _ast.unparse(node))
+                break
+    return hashlib.sha256("\n\x00\n".join(segs).encode("utf-8")).hexdigest() if segs else None
+
+
+def _anchor_digests(intersects: dict, root: str, scheme: str = "v1") -> Dict[str, str]:
     """The bytes the analysis rests on, so currency is MEASURED (R13.7): modules / config files -> sha256 of
     their bytes, capabilities -> sha256 of the registry row, parameters -> sha256 of the file that homes them.
     ⚑ Deliberately LIGHT (no release_gate import): isa_register's BUILD_READY gate reads this, and the
@@ -244,8 +286,14 @@ def _anchor_digests(intersects: dict, root: str) -> Dict[str, str]:
                 return hashlib.sha256(fh.read()).hexdigest()
         except OSError:
             return "ABSENT"
+    _names = set((intersects or {}).get("parameters") or [])
     for m in (intersects or {}).get("modules") or []:
         rel = m if m.endswith(".py") else m + ".py"
+        if scheme == "v2" and _names:
+            _d = _v2_reader_digest(os.path.join(root, rel), _names)
+            if _d is not None:
+                out["fn:" + rel] = _d
+                continue
         out["src:" + rel] = _sha_file(rel)
     for c in (intersects or {}).get("config") or []:
         out["cfg:" + c] = _sha_file(c)
@@ -260,11 +308,20 @@ def _anchor_digests(intersects: dict, root: str) -> Dict[str, str]:
     try:
         import isa_rationale_ledger as _irl
         homes = {k: v[0] for k, v in _irl.CAPITAL_GATING.items()}
+        _jh, _jv = dict(getattr(_irl, "JSON_HOMES", {}) or {}), getattr(_irl, "json_value_repr", None)
     except Exception:                                                   # noqa: BLE001
-        homes = {}
+        homes, _jh, _jv = {}, {}, None
     for p in (intersects or {}).get("parameters") or []:
         h = homes.get(p)
-        out["param:" + p] = _sha_file(h) if h else "NOT_CAPITAL_GATING"
+        if scheme == "v2" and h and h.endswith(".json"):
+            # ⚑ ISA-0709 (P10aa R12): a JSON-home parameter's VALUE (declared key path, isa_rationale_ledger.JSON_HOMES) - an
+            #   unrelated key in the same policy file does not stale it; a value change does.
+            _txt = _jv(os.path.join(root, h), _jh.get(p)) if _jv else None
+            out["pval:" + p] = hashlib.sha256(_txt.encode("utf-8")).hexdigest() if _txt is not None else "NOT_ASSIGNED"
+        elif scheme == "v2":
+            out["pval:" + p] = _v2_param_value(os.path.join(root, h), p) if h else "NOT_CAPITAL_GATING"
+        else:
+            out["param:" + p] = _sha_file(h) if h else "NOT_CAPITAL_GATING"
     return out
 
 
@@ -312,7 +369,7 @@ def analysis_currency(analysis_id: str, fingerprint: Optional[str] = None, root:
     if r.get("revalidate_by") and t > str(r["revalidate_by"]):
         return {"state": "STALE", "analysis_id": analysis_id, "receipt": r["id"], "kind": "EXPIRED",
                 "why": "R13.7: revalidate_by %s has passed (today %s)" % (r["revalidate_by"], t)}
-    now = _anchor_digests(r.get("intersects") or {}, root)
+    now = _anchor_digests(r.get("intersects") or {}, root, scheme=r.get("anchor_scheme") or "v1")
     changed = sorted(k for k in set(now) | set(r.get("anchor_digests") or {})
                      if now.get(k) != (r.get("anchor_digests") or {}).get(k))
     if changed:
@@ -380,6 +437,46 @@ def _selftest() -> int:
        _c["state"] == "STALE" and "src:mod_a.py" in _c.get("changed", []), _c)
     ok("ISA-0829: an analysis with no receipt is ABSENT, never CURRENT",
        analysis_currency("NOPE", None, d)["state"] == "ABSENT")
+    # ── ISA-1033 B (P10z R11): scheme v2 - MUST-FIRE / NEGATIVE ─────────────────────────────────────
+    with tempfile.TemporaryDirectory() as _t2:
+        _w = lambda n, t: open(os.path.join(_t2, n), "w", encoding="utf-8").write(t)
+        _w("scoring_config.py", "ER_FRICTION_BUFFER = 2.0\nX = 1\n")
+        _w("rdr.py", "import scoring_config as c\ndef f():\n    return c.ER_FRICTION_BUFFER\ndef g():\n    return 1\n")
+        _I = {"modules": ["rdr", "scoring_config"], "parameters": ["ER_FRICTION_BUFFER"], "config": [], "capabilities": []}
+        a2, a1 = _anchor_digests(_I, _t2, scheme="v2"), _anchor_digests(_I, _t2)
+        ok("ISA-1033 v2 keys: pval for the parameter, fn for the referencing modules",
+           set(a2) == {"pval:ER_FRICTION_BUFFER", "fn:rdr.py", "fn:scoring_config.py"}, sorted(a2))
+        _w("scoring_config.py", "ER_FRICTION_BUFFER = 2.0  # comment\nX = 2\n")
+        _w("rdr.py", "import scoring_config as c\ndef f():\n    return c.ER_FRICTION_BUFFER\ndef g():\n    return 2\n")
+        ok("ISA-1033 NEGATIVE: an unrelated edit in the home and a reader module does NOT stale a v2 anchor set",
+           _anchor_digests(_I, _t2, scheme="v2") == a2)
+        ok("ISA-1033 NEGATIVE CONTROL (v1 unchanged): the same unrelated edit DOES change the whole-file v1 digests",
+           _anchor_digests(_I, _t2) != a1)
+        _w("rdr.py", "import scoring_config as c\ndef f():\n    return 2 * c.ER_FRICTION_BUFFER\ndef g():\n    return 2\n")
+        _b = _anchor_digests(_I, _t2, scheme="v2")
+        ok("ISA-1033 MUST-FIRE: a change to a function that READS the parameter stales fn:<module> only",
+           _b["fn:rdr.py"] != a2["fn:rdr.py"] and _b["pval:ER_FRICTION_BUFFER"] == a2["pval:ER_FRICTION_BUFFER"])
+        _w("scoring_config.py", "ER_FRICTION_BUFFER = 2.5\nX = 2\n")
+        ok("ISA-1033 MUST-FIRE: a VALUE change stales pval:<P>",
+           _anchor_digests(_I, _t2, scheme="v2")["pval:ER_FRICTION_BUFFER"] != a2["pval:ER_FRICTION_BUFFER"])
+    # ── ISA-0709 (P10aa R12): a JSON-home parameter under v2 - MUST-FIRE / NEGATIVE ─────────────────
+    with tempfile.TemporaryDirectory() as _t3:
+        _tw = lambda v, o: open(os.path.join(_t3, "target_weights.json"), "w", encoding="utf-8").write(
+            json.dumps({"thresholds": {"max_single_fund_pct": v, "cash_buffer_min": o}}, indent=1))
+        _tw(0.125, 150)
+        _J = {"modules": [], "parameters": ["max_single_fund_pct"], "config": [], "capabilities": []}
+        j0 = _anchor_digests(_J, _t3, scheme="v2")
+        ok("ISA-0709: a JSON-home parameter gets a real pval anchor (not NOT_ASSIGNED / NOT_CAPITAL_GATING)",
+           set(j0) == {"pval:max_single_fund_pct"} and len(j0["pval:max_single_fund_pct"]) == 64, j0)
+        _tw(0.125, 175)
+        ok("ISA-0709 NEGATIVE: an unrelated key in the same JSON policy file does NOT stale the pval anchor",
+           _anchor_digests(_J, _t3, scheme="v2") == j0)
+        _tw(0.15, 175)
+        ok("ISA-0709 MUST-FIRE: a JSON value change stales pval:<P>",
+           _anchor_digests(_J, _t3, scheme="v2") != j0)
+        os.remove(os.path.join(_t3, "target_weights.json"))
+        ok("ISA-0709 MUST-FIRE: an absent JSON home reads NOT_ASSIGNED, never a default",
+           _anchor_digests(_J, _t3, scheme="v2")["pval:max_single_fund_pct"] == "NOT_ASSIGNED")
     print("analysis_acceptance selftest: %d FAIL(s)" % len(fails))
     return len(fails)
 

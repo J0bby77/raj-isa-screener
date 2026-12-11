@@ -81,10 +81,11 @@ def series_state(closes: List[Tuple[dt.date, float]], today: dt.date, drop_pct: 
     return dict(out, state=ACTIVE if round(-dd, 6) >= float(drop_pct) else CLEAR)   # rounded: 92/100-1 is -7.99999..
 
 
-def yfinance_closes(ticker: str) -> List[Tuple[dt.date, float]]:
-    """Daily closes (6 months) from yfinance - the source drawdown_monitor already uses for VUAG.L."""
+def yfinance_closes(ticker: str, period: str = "6mo") -> List[Tuple[dt.date, float]]:
+    """Daily closes from yfinance - the source drawdown_monitor already uses for VUAG.L. The sell-off legs read 6mo;
+    the email s6 benchmark returns (ISA-0964) read '2y' through the SAME reader (YTD needs the prior year-end close)."""
     import yfinance as yf
-    h = yf.Ticker(ticker).history(period="6mo", auto_adjust=False)
+    h = yf.Ticker(ticker).history(period=period, auto_adjust=False)
     return [(i.date(), float(v)) for i, v in h["Close"].dropna().items()]
 
 
@@ -170,6 +171,52 @@ def measure(donors: Iterable[str] = (), today: Optional[dt.date] = None, root: s
     return out
 
 
+def _close_on_or_before(c, d):
+    prior = [x for x in c if x[0] <= d]
+    return prior[-1] if prior else None
+
+
+def _months_back(d: dt.date, n: int) -> dt.date:
+    y, m = d.year, d.month - n
+    while m <= 0:
+        m += 12
+        y -= 1
+    import calendar as _cal
+    return dt.date(y, m, min(d.day, _cal.monthrange(y, m)[1]))
+
+
+def benchmark_period_returns(as_of: dt.date, fetch: Optional[Callable[..., List[Tuple[dt.date, float]]]] = None) -> dict:
+    """ISA-0964 leg 2: the declared OVERALL ISA BENCHMARK (isa_policy.SELL_OFF_RULE.overall_benchmark - the same series
+    and reader the sell-off overall leg uses) over 1m / 3m / YTD ending at `as_of` (the X-Ray report date, so the
+    portfolio and benchmark windows align). Close-to-close on the last close on/before each window boundary. Typed
+    UNKNOWN on any gap - never a number from another series."""
+    _fi_mark("sell_off_state", "benchmark_period_returns")
+    r = rule()
+    if r.get("state") != "DECLARED":
+        return {"state": UNKNOWN, "why": r.get("why")}
+    t = r["overall_benchmark"]
+    out = {"ticker": t, "as_of": as_of.isoformat(), "source": "yfinance daily Close (period 2y) via sell_off_state",
+           "authority": r.get("authority"), "returns": {}, "windows": {}}
+    try:
+        c = sorted((d, float(v)) for d, v in ((fetch or yfinance_closes)(t, "2y") or []) if v is not None and float(v) > 0)
+    except Exception as exc:                                        # noqa: BLE001
+        return dict(out, state=UNKNOWN, why="fetch failed: %s: %s" % (type(exc).__name__, str(exc)[:120]))
+    end = _close_on_or_before(c, as_of)
+    if end is None or (as_of - end[0]).days > 7:
+        return dict(out, state=UNKNOWN, why="no %s close within 7 days on/before %s" % (t, as_of))
+    starts = {"1m": _months_back(as_of, 1), "3m": _months_back(as_of, 3), "ytd": dt.date(as_of.year - 1, 12, 31)}
+    for k, sd in starts.items():
+        b = _close_on_or_before(c, sd)
+        if b is None or (sd - b[0]).days > 7:
+            out["returns"][k] = None
+            out["windows"][k] = "UNKNOWN: no close within 7 days on/before %s" % sd
+            continue
+        out["returns"][k] = round(100.0 * (end[1] / b[1] - 1.0), 2)
+        out["windows"][k] = "%s %.4f -> %s %.4f" % (b[0], b[1], end[0], end[1])
+    out["state"] = "OK" if all(v is not None for v in out["returns"].values()) else "PARTIAL"
+    return out
+
+
 def state_for(m: dict, donor: Optional[str] = None) -> dict:
     """ACTIVE / CLEAR / UNKNOWN (UNKNOWN restricts) for fund-trim funding from `donor` (None = any trim at all)."""
     _fi_mark("sell_off_state", "state_for")
@@ -205,6 +252,21 @@ def _selftest(verbose: bool = True) -> int:
         if not cond:
             fails.append(name)
     fri = dt.date(2026, 11, 27)
+    # ── ISA-0964 leg 2 (P10ag R17): overall ISA benchmark 1m/3m/YTD from the declared series ──
+    _days = [dt.date(2025, 12, 1) + dt.timedelta(days=i) for i in range(400)]
+    _ser = [(d, 100.0 + 0.1 * i) for i, d in enumerate(_days) if d.weekday() < 5]
+    _seen = []
+    _br = benchmark_period_returns(dt.date(2026, 11, 30), fetch=lambda t, p: _seen.append((t, p)) or _ser)
+    ok("ISA-0964 MUST-FIRE: the s6 overall-benchmark returns read the DECLARED series (SELL_OFF_RULE) through the one reader",
+       _br["state"] == "OK" and _seen == [(rule()["overall_benchmark"], "2y")] and set(_br["returns"]) == {"1m", "3m", "ytd"}, _br)
+    _x = lambda d: _close_on_or_before(_ser, d)[1]
+    ok("ISA-0964: YTD is close-to-close from the prior year-end close", _br["returns"]["ytd"] ==
+       round(100 * (_x(dt.date(2026, 11, 30)) / _x(dt.date(2025, 12, 31)) - 1), 2), _br)
+    _bu = benchmark_period_returns(dt.date(2026, 11, 30), fetch=lambda t, p: [(d, v) for d, v in _ser if d >= dt.date(2026, 6, 1)])
+    ok("ISA-0964 NEGATIVE CONTROL: a series too short for YTD -> PARTIAL with ytd None (never a number from elsewhere)",
+       _bu["state"] == "PARTIAL" and _bu["returns"]["ytd"] is None and _bu["returns"]["1m"] is not None, _bu)
+    _bx = benchmark_period_returns(dt.date(2026, 11, 30), fetch=lambda t, p: (_ for _ in ()).throw(OSError("offline")))
+    ok("ISA-0964 NEGATIVE CONTROL: fetch failure -> UNKNOWN", _bx["state"] == UNKNOWN, _bx)
 
     def path(last_day, last_close, n=70, peak=100.0):
         d0 = last_day - dt.timedelta(days=int(n * 1.5))

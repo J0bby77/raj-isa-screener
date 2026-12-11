@@ -69,6 +69,21 @@ def _vci_capital_authority():
                 "build_id": None, "why": "release_gate unavailable — %s: %s" % (type(e).__name__, e)}
 
 
+def record_execution():
+    """ISA-0769/0770 (P10k C2): bind this VCI process's execution-ledger marks to the run session and flush them
+    (framework_integrity.flush_vci_process). Never raises; returns the flush state."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark("vci_run_capture", "record_execution")
+    except Exception:                                                   # noqa: BLE001
+        pass
+    try:
+        import framework_integrity as _fi_r
+        return _fi_r.flush_vci_process()
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FLUSH_FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
+
+
 def new_run(month_label, run_date=None, trusted_build=None, require_review_universe=True):
     """Empty vci_run_[mmm]_[yyyy].json skeleton, stamped with the run's capital authority.
 
@@ -76,12 +91,37 @@ def new_run(month_label, run_date=None, trusted_build=None, require_review_unive
     whether LIVE matched a signed Trusted Build. `trusted_build` is recorded at init (the
     Run_Context's §7.6B.2 capture init is the first executed step), and `validate()` refuses to
     persist a deploy-eligible candidate whose decision is not an explicit refusal while the
-    authority is not AUTHORISED. `trusted_build=` lets a fixture pass a record explicitly."""
+    authority is not AUTHORISED. `trusted_build=` lets a fixture pass a record explicitly.
+
+    ⚑ ISA-0769/0770 (03-Dec-2026, P10k): a PRODUCTION new_run (no fixture record) also writes the authority to
+    vci_run_session.json beside the execution ledger, so the VCI CLI processes (vci_prescore, vci_acs_scorer)
+    bind their ledger marks to the authority this run checked, and flushes its own marks."""
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark("vci_run_capture", "new_run")
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks new_run
+        pass
+    _tb = trusted_build if trusted_build is not None else _vci_capital_authority()
+    _kind = "unknown"
+    try:
+        import framework_integrity as _fi_k
+        _kind = _fi_k.current_caller_kind()
+    except Exception:                                                   # noqa: BLE001
+        pass
+    if trusted_build is None and _kind == "live_run":                    # ISA-0769/0770 B2: never from a selftest/test
+        try:
+            import framework_integrity as _fi_s
+            _fi_s.write_vci_session(_tb, month_label)
+            print("VCI_RUN_SESSION %s authority=%s ledger-flush=%s" % (
+                month_label, _tb.get("authority"), record_execution().get("state")))
+        except Exception as _exc:                                       # noqa: BLE001
+            print("VCI_RUN_SESSION WARNING: session not recorded (%s: %s) - VCI ledger marks will read UNBOUND "
+                  "(ISA-0769/0770)" % (type(_exc).__name__, _exc))
     return {
         "schema_version": SCHEMA_VERSION,
         "month_label": month_label,
         "run_date": run_date or datetime.now().strftime("%Y-%m-%d"),
-        "trusted_build": trusted_build if trusted_build is not None else _vci_capital_authority(),
+        "trusted_build": _tb,
         "candidates": [],
         "overrides": [],
         "discards": [],
@@ -365,6 +405,15 @@ def write(run, here=None, month_label=None, *, ledger_path=None, capture_decisio
         except Exception as exc:                                        # noqa: BLE001
             run["lifecycle_observation"] = {"state": "FAILED",
                                             "why": "%s: %s" % (type(exc).__name__, exc)}
+    # ISA-0769/0770 (P10k): this process's marks (conservation, capture) bound to the run's session and flushed.
+    if not run.get("_fixture"):
+        try:
+            import framework_integrity as _fi_w
+            _fl = record_execution()
+            if _fl.get("state") == "FLUSH_FAILED":
+                print("VCI_RUN_CAPTURE WARNING: execution-ledger flush failed (%s) - ISA-0769/0770" % _fl.get("why"))
+        except Exception:                                               # noqa: BLE001
+            pass
     return path
 
 

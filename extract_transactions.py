@@ -744,6 +744,11 @@ def reconcile_vs_broker(entries, portfolio_xlsx, tol_qty=0.01, tol_cost=1.00):
     Cheap to run, and it is the only thing that proves the ledger is COMPLETE
     rather than merely well-formed. Returns a dict; status OK / MISMATCH / SKIP.
     """
+    try:
+        from framework_integrity import _mark as _fi_mark
+        _fi_mark('extract_transactions', 'reconcile_vs_broker')
+    except Exception:                                                   # noqa: BLE001 - monitoring never breaks the producer
+        pass
     if not portfolio_xlsx or not os.path.exists(portfolio_xlsx):
         return {"status": "SKIP", "reason": "no portfolio xlsx supplied"}
     try:
@@ -761,7 +766,14 @@ def reconcile_vs_broker(entries, portfolio_xlsx, tol_qty=0.01, tol_cost=1.00):
                              str(row[0]))
                 if not m:
                     continue
-                actual[m.group(3).upper()] = {
+                # ⚑ ISA-0937 (06-Dec-2026): key through the ONE identity home - the raw symbol keyed ATCO-A.ST as BLDBN41
+                #   and IDR.MC as IDR, so the 6-Dec email printed a false MISMATCH for two correctly recorded fills.
+                try:
+                    import extract_portfolio as _xp937
+                    _key937 = _xp937._canonical_ticker(m.group(3).upper(), str(row[0]))
+                except Exception:                                       # noqa: BLE001
+                    _key937 = m.group(3).upper()
+                actual[_key937] = {
                     "quantity": _num(row[1]) if len(row) > 1 else None,
                     "cost_gbp": _num(row[4]) if len(row) > 4 else None,
                 }

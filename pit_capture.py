@@ -221,12 +221,14 @@ def coverage_drift(cur_recs, prior_path: Optional[str]) -> dict:
                 rr = json.loads(line)
             except ValueError:
                 continue
-            if rr.get("state") == "CAPTURED":
+            if rr.get("state") == "CAPTURED" and rr.get("population_kind") != "A2_NEAR_MISS":
                 latest[rr.get("ticker")] = rr
     except Exception as exc:                                            # noqa: BLE001
         return {"state": "PRIOR_UNREADABLE", "why": str(exc)[:120], "alarms": [], "fields": {}}
     prior = list(latest.values())
-    cur = [r for r in cur_recs if r.get("state") == "CAPTURED"]
+    # ISA-1068 (P10ah R18): the capture-only A2_NEAR_MISS records (a different, screen-drawn population) never enter
+    # the decision population's capture-on-capture coverage watch, on either side
+    cur = [r for r in cur_recs if r.get("state") == "CAPTURED" and r.get("population_kind") != "A2_NEAR_MISS"]
     if not prior or not cur:
         return {"state": "NO_BASE", "alarms": [], "fields": {}, "n_prior": len(prior), "n_cur": len(cur)}
     fields, alarms = {}, []
@@ -460,6 +462,21 @@ def _selftest(verbose: bool = True) -> int:
                       month_label="mar_2027", root=d, out_path=os.path.join(d, "pit_capture_mar_2027.jsonl"), dry_run=True)
         ok("ISA-0985: no prior capture file -> NO_PRIOR (typed, never an alarm or a raise)",
            (rs3.get("coverage_drift") or {}).get("state") == "NO_PRIOR", rs3.get("coverage_drift"))
+    # ISA-1068 (P10ah R18): capture-only A2_NEAR_MISS records never enter the drift watch
+    import tempfile as _tf68
+    _d68 = _tf68.mkdtemp(prefix="pit68_")
+    _pp68 = os.path.join(_d68, "pit_capture_nov_2026.jsonl")
+    _full = {"state": "CAPTURED", "ticker": "A", "eps_estimate": {"0y": {"avg": 1}, "+1y": {"avg": 2}}}
+    with open(_pp68, "w") as _fh68:
+        _fh68.write(json.dumps(_full) + "\n")
+    _cur68 = [dict(_full, ticker="A", coverage=_coverage(_full)),
+              {"state": "CAPTURED", "ticker": "NM", "population_kind": "A2_NEAR_MISS", "coverage": {}}]
+    _dr68 = coverage_drift(_cur68, _pp68)
+    ok("ISA-1068 MUST-FIRE: an A2_NEAR_MISS record is not in the drift watch's current population",
+       _dr68.get("n_cur") == 1, _dr68)
+    _dr68n = coverage_drift(_cur68[:1], _pp68)
+    ok("ISA-1068 NEGATIVE CONTROL: the decision population alone is compared unchanged",
+       _dr68n.get("n_cur") == 1 and _dr68n.get("fields") == _dr68.get("fields"), (_dr68n, _dr68))
     print("pit_capture selftest: %d failure(s)" % len(fails))
     return 1 if fails else 0
 

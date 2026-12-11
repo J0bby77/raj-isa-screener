@@ -1035,7 +1035,37 @@ def pair_single_binary_budget_authority(root=None, src=None):
     return errs
 
 
-def pair_held_issuer_coverage(root=None, month=None, report_fn=None):
+def pair_system_acceptance_health(root=None, health_fn=None):
+    """ISA-0995 L3-L5: a failed rehearsal, a REJECTED acceptance or a renewal owed past its grace window is surfaced NOW,
+    tagged [ACCEPTANCE ERROR] - not discovered at the review (5-Dec-2026).
+    ⚑ DELIBERATELY WARN-GRADE IN check_all: two A18 ERRORs make the pre-run _meta.status ERROR and the runner then refuses
+    to commit the month (COMPLETE_WITH_ERRORS) - a control whose purpose is 'never be blocked' must not block the whole
+    review when the capital leg is already held by new_capital_control. The ERROR exit lives in
+    `system_acceptance.py --health` / `--rehearse` / `--finalize` (non-zero) and in the Friday email (Run_Context 17d)."""
+    try:
+        if health_fn is None:
+            import system_acceptance as _sa995
+            health_fn = lambda: _sa995.acceptance_health(root or HERE)
+        h = health_fn()
+    except Exception as exc:                                            # noqa: BLE001
+        return [warn("pair_system_acceptance_health: unreadable (%s) - R2.9" % exc)]
+    return [warn(("[ACCEPTANCE ERROR] " if m["severity"] == "ERROR" else "") + m["message"]) for m in h.get("findings") or []]
+
+
+def _prerun_due_date(month_label_):
+    """ISA-0992: the scheduled pre-run date of a cycle month ('dec_2026' -> 2026-12-05: the Saturday before its first Sunday)."""
+    import datetime as _dtp
+    d = _dtp.datetime.strptime(month_label_, "%b_%Y").date().replace(day=1)
+    return d + _dtp.timedelta(days=(6 - d.weekday()) % 7) - _dtp.timedelta(days=1)
+
+
+def _prior_month_label(month_label_):
+    import datetime as _dtp
+    d = _dtp.datetime.strptime(month_label_, "%b_%Y").date().replace(day=1) - _dtp.timedelta(days=1)
+    return d.strftime("%b_%Y").lower()
+
+
+def pair_held_issuer_coverage(root=None, month=None, report_fn=None, today=None):
     """ISA-0713 (20-Sep-2026) — every held direct stock carries an issuer-specific evidence
     disposition for the current month.
 
@@ -1043,16 +1073,17 @@ def pair_held_issuer_coverage(root=None, month=None, report_fn=None):
       * the artefact EXISTS and is short of the broker book -> ERROR. A coverage document that
         names 5 of 6 holdings and reads as a result is the exact defect: "no matching email" is
         not "no issuer news", and a missing name is never "no news".
-      * the artefact is ABSENT -> WARN naming ISA-0713 and the GBP at stake. The retrieval
-        stage is not yet wired into a run surface, so a contract that has never had the chance
-        to run has not been breached - manufacturing a RED for the months before the capability
-        existed would be a false accusation, and a habitually red control is a control nobody
-        reads. It is still reported by name and by GBP, because silence is what this item
-        exists to end.
+      * the artefact is ABSENT -> WARN naming ISA-0713 and the GBP at stake. BY DESIGN: the Saturday
+        pre-run runs before the review's Step 5.0 writes issuer_reviews_<m>.json (wired since Oct-2026;
+        since P10r through the bound producer CLI `issuer_freshness.py --write-reviews`), so at pre-run
+        time the month's artefact cannot yet exist. It is still reported by name and by GBP, because
+        silence is what this item exists to end. (P10r: this pair RE-READS the artefact via
+        issuer_freshness.report(), which never counts as production on the execution ledger.)
 
     ⚑ The control that actually protects capital is NOT this pair - it is
-    `issuer_freshness.capital_disposition`, which BLOCKS new capital for any name whose issuer
-    evidence is unestablished. This pair is observability over that control's input.
+    `capital_decision_engine._issuer_gate` -> `issuer_freshness.capital_disposition`, which BLOCKS new
+    capital for any name whose issuer evidence is unestablished (held top-ups and new names; a missing
+    review is HARD_BLOCKED ISSUER_REVIEW_ABSENT). This pair is observability over that control's input.
     """
     root = root or HERE
     try:
@@ -1061,6 +1092,24 @@ def pair_held_issuer_coverage(root=None, month=None, report_fn=None):
         return ["pair_held_issuer_coverage: issuer_freshness unavailable (%s) - R2.9" % exc]
     rep = (report_fn or _if.report)(month, root)
     st = rep.get("state")
+    # ⚑ ISA-0992 (06-Dec-2026): the first-Friday screen runs the day BEFORE the Saturday pre-run that writes the cycle month's
+    #   book, so X-A2 failed every month by calendar ('portfolio_data_dec_2026.json absent' on 04-Dec). Before the cycle's
+    #   pre-run date the held population IS the prior month's book - read it, and say so; on/after that date absence is an ERROR.
+    if st == "NO_PORTFOLIO" and month is None:
+        import datetime as _dt992
+        _cur = rep.get("month") or _if.month_label()
+        _today = today or _dt992.date.today()
+        try:
+            _due = _prerun_due_date(_cur)
+        except ValueError:
+            _due = None
+        if _due is not None and _today < _due:
+            _prev = _prior_month_label(_cur)
+            rep = (report_fn or _if.report)(_prev, root)
+            st = rep.get("state")
+            if st == "NO_PORTFOLIO":
+                return [warn("pair_held_issuer_coverage/ISA-0992: %s's pre-run is not due until %s and the prior book "
+                             "(%s) is also absent - %s" % (_cur, _due.isoformat(), _prev, rep.get("why")))]
     if st == "COMPLETE":
         return []
     if st == "NO_PORTFOLIO":
@@ -2286,6 +2335,43 @@ def pair_thesis_journal_integrity(root=None):
         errs.append("ISA-0760: thesis_states.json rows %s differ from their newest journal "
                     "evaluation - run `thesis_state.py --project`; never hand-edit a projected row"
                     % drift)
+    return errs
+
+
+def pair_held_thesis_contract_coverage(root=None, held=None, entry_date=None, lineage=None):
+    """ISA-0983 part 2 (P10ag R17): every direct stock in the broker book whose FIRST buy is on/after
+    thesis_state.CONTRACT_REGIME_START has a CURRENT thesis contract (TC-*). The November entries (ATCO-A.ST, IDR.MC)
+    got none because the entry path never called thesis_state.record - this is the check that would have failed then.
+    Earlier holdings are typed NOT_CAPTURED_CONTEMPORANEOUSLY (never reconstructed); an unknown entry date FAILS
+    (absence is not a clean result, R2.10)."""
+    import thesis_state as _tsc
+    root = root or HERE
+    if held is None:
+        import month_artefacts as _MA983
+        cands = sorted(_MA983.month_glob(root, "portfolio_data_*.json"), key=os.path.getmtime)
+        if not cands:
+            return [warn("pair_held_thesis_contract_coverage/ISA-0983: no portfolio_data file - nothing was checked, "
+                         "which is not coverage")]
+        held = sorted({str(s.get("ticker")).upper() for s in (json.load(open(cands[-1], encoding="utf-8"))
+                                                              .get("stocks") or []) if s.get("ticker")})
+    entry_date = entry_date or (lambda t: _tsc.first_entry_date(t, root))
+    lineage = lineage or (lambda t: _tsc.lineage_for(t, root))
+    if not held:
+        return _empty_valid("pair_held_thesis_contract_coverage", "C-B", "no direct stock held", 0)
+    errs = []
+    for t in held:
+        d = entry_date(t)
+        if not d:
+            errs.append("ISA-0983: held direct stock %s has no first-entry date in transaction_ledger.json - its "
+                        "thesis-contract obligation cannot be decided (record the contract or the entry)" % t)
+            continue
+        if str(d) < _tsc.CONTRACT_REGIME_START:
+            continue                                    # legacy: NOT_CAPTURED_CONTEMPORANEOUSLY by design (R7.5)
+        lin = lineage(t) or {}
+        if not lin.get("thesis_contract_id") or lin.get("state") == _tsc.NOT_CAPTURED:
+            errs.append("ISA-0983: held direct stock %s (first bought %s, on/after the %s contract regime) has NO "
+                        "thesis contract - record it via thesis_state.record at the entry review (Run_Context Step 10 "
+                        "entry step); its held-position thesis gates read REFUSED until then" % (t, d, _tsc.CONTRACT_REGIME_START))
     return errs
 
 
@@ -3592,6 +3678,105 @@ def pair_phase_switch_retired(tw=None, sources=None, run_context=None):
     for phrase in PHASE_SWITCH_RC_FORBIDDEN:
         if phrase in (rc or ""):
             errs.append("ISA-0808: Run_Context still instructs the retired phase switch (%r)" % phrase)
+    return errs
+
+# ── ISA-0908 (03-Dec-2026) — the 5% asymmetric (VCI) sub-sleeve cap is RETIRED (Raj 03-Nov-2026, confirmed 03-Dec) ──
+_VCI_SUBSLEEVE_PCT = re.compile(r"(?<![\d.])5(?:\.0)?\s*%")
+_VCI_SUBSLEEVE_WORDS = re.compile(r"(?i)asymmetric|sub-sleeve|sub sleeve|capital bucket")
+
+
+def _vci_subsleeve_surfaces():
+    out = {}
+    import glob as _g
+    for pat in ("Run_Context*.md", os.path.join("Skills_to_Edit", "*", "SKILL.md")):
+        for p in sorted(_g.glob(os.path.join(HERE, pat))):
+            if any(x in p for x in ("archive", "_bak", "_baseline", "_retired")):
+                continue
+            out[os.path.relpath(p, HERE)] = _read(os.path.relpath(p, HERE))
+    return out
+
+
+def pair_vci_subsleeve_cap_retired(surfaces=None):
+    """ISA-0908. ERROR when a run surface states the retired '5% asymmetric sub-sleeve' cap as operative.
+    The live VCI controls are the expected-loss budget, the two-pending-binary cap and the 30% stock-sleeve
+    ceiling; a prose cap no code applies is an instruction the run would follow by hand (R6.4). A line that
+    names ISA-0908 is the retirement record itself and is exempt."""
+    errs = []
+    if surfaces is None:
+        surfaces = _vci_subsleeve_surfaces()
+        if not any(k.startswith("Run_Context") for k in surfaces):
+            return ["ISA-0908: no Run_Context surface readable - sub-sleeve cap scan UNMEASURED"]
+    for name, txt in sorted((surfaces or {}).items()):
+        if txt is None:
+            errs.append("ISA-0908: %s unreadable - sub-sleeve cap scan UNMEASURED" % name)
+            continue
+        for i, line in enumerate(txt.splitlines(), 1):
+            if "ISA-0908" in line:
+                continue
+            if _VCI_SUBSLEEVE_PCT.search(line) and _VCI_SUBSLEEVE_WORDS.search(line):
+                errs.append("ISA-0908: %s:%d states a 5%% asymmetric sub-sleeve cap that Raj retired (03-Nov-2026): %r"
+                            % (name, i, line.strip()[:160]))
+    return errs
+
+# ── ISA-0989 (03-Dec-2026) — ONE VCI sizing rule: the standard 3.5% STARTER ladder + the 2-binary cap (Raj 03-Dec-2026) ──
+_VCI_SIZING_RETIRED = (
+    re.compile(r"1\.0\s*[–-]\s*1\.5\s*%"),
+    re.compile(r"(?i)3\s*[–-]\s*4\s+simultaneous"),
+    re.compile(r"(?i)size to 1\.5%\s*upper bound"),
+    re.compile(r"(?i)maximum position size:\**\s*1\.0%"),
+    re.compile(r"§9\.2 starter"),
+)
+
+
+def pair_vci_sizing_single_rule(surfaces=None):
+    """ISA-0989. ERROR when a run surface states a VCI size other than the coded rule (position_sizing.vci_size_pct: the 3.5%
+    STARTER ladder rung capped by the expected-loss budget, refused below 80% of STARTER; <= 2 pending binaries). Version-history
+    lines ('# Version') and lines naming ISA-0989 are records, not instructions, and are exempt."""
+    errs = []
+    if surfaces is None:
+        surfaces = _vci_subsleeve_surfaces()
+        if not any(k.startswith("Run_Context") for k in surfaces):
+            return ["ISA-0989: no Run_Context surface readable - VCI sizing scan UNMEASURED"]
+    for name, txt in sorted((surfaces or {}).items()):
+        if txt is None:
+            errs.append("ISA-0989: %s unreadable - VCI sizing scan UNMEASURED" % name)
+            continue
+        for i, line in enumerate(txt.splitlines(), 1):
+            if "ISA-0989" in line or line.lstrip().startswith("# Version"):
+                continue
+            for rx in _VCI_SIZING_RETIRED:
+                if rx.search(line):
+                    errs.append("ISA-0989: %s:%d states a superseded VCI size (%s): %r" % (name, i, rx.pattern, line.strip()[:160]))
+                    break
+    return errs
+
+# ── ISA-0840 / ISA-0990 (03-Dec-2026) — VCI state comes from code stores; trims are lifecycle decisions ──
+_VCI_MEMORY_FILES = re.compile(r"project_isa_vci_portfolio\.md|project_isa_flags\.md")
+_VCI_AUTO_TRIM = (re.compile(r"(?i)sell\s+25\s*[\u2013-]\s*33\s*%"), re.compile(r"(?i)sell additional 25\s*%"),
+                  re.compile(r"(?i)reduce position to 50\s*%"))
+
+
+def pair_vci_state_and_trim_authority(surfaces=None):
+    """ISA-0840 / ISA-0990. ERROR when the VCI task or its SKILL (a) names a memory file without marking it narrative-only
+    (ISA-0840 on the line), or (b) states an automatic trim (2x sell 25-33%, 5x sell 25%, reduce to 50%) that the held review /
+    vci_lifecycle no longer delegates to prose (ISA-0990 on the line exempts the retirement record)."""
+    errs = []
+    if surfaces is None:
+        surfaces = {k: v for k, v in _vci_subsleeve_surfaces().items()
+                    if k.endswith("Run_Context_VCI_Task.md") or "vci-monthly-value-chain-intelligence" in k}
+        if not surfaces:
+            return ["ISA-0840: VCI task surfaces unreadable - state/trim authority scan UNMEASURED"]
+    for name, txt in sorted(surfaces.items()):
+        if txt is None:
+            errs.append("ISA-0840: %s unreadable - scan UNMEASURED" % name)
+            continue
+        for i, line in enumerate(txt.splitlines(), 1):
+            if line.lstrip().startswith("# Version"):
+                continue
+            if _VCI_MEMORY_FILES.search(line) and "ISA-0840" not in line:
+                errs.append("ISA-0840: %s:%d reads/writes a memory file as VCI state: %r" % (name, i, line.strip()[:150]))
+            if "ISA-0990" not in line and any(rx.search(line) for rx in _VCI_AUTO_TRIM):
+                errs.append("ISA-0990: %s:%d states an automatic VCI trim the held review decides: %r" % (name, i, line.strip()[:150]))
     return errs
 
 # ── ISA-0858 (12-Oct-2026) — ONE DEPLOYABLE-CASH ROUTING RULE (Raj D1/D3/D4/D5/D8) ─────────────────
@@ -4931,6 +5116,28 @@ def pair_lookthrough_xray_reconciliation():
     return errs
 
 
+def pair_skill_shell_no_windows_path(texts=None):
+    """ISA-0876 (P10u R6): every scheduled-task command runs in the Linux device shell, so a Windows path ('C:\\')
+    INSIDE a fenced shell block of a canonical SKILL.md can never execute (the review SKILL's Step 0 mirror never ran).
+    Prose references to the Windows folder outside code blocks are allowed. `texts` = {name: text} for fixtures."""
+    import glob as _g876
+    import re as _re876
+    if texts is None:
+        texts = {}
+        for p in sorted(_g876.glob(os.path.join(HERE, "Skills_to_Edit", "*", "SKILL.md"))):
+            try:
+                texts[os.path.relpath(p, HERE)] = open(p, encoding="utf-8").read()
+            except OSError:
+                continue
+    errs = []
+    for name, txt in sorted(texts.items()):
+        for m in _re876.finditer(r"```(?:bash|sh|shell)?[ \t]*\n(.*?)```", txt or "", _re876.S):
+            if "C:\\" in m.group(1):
+                errs.append("ISA-0876: %s has a Windows path inside a shell block (Linux device shell cannot run it): %s"
+                            % (name, m.group(1).strip().splitlines()[0][:120]))
+    return errs
+
+
 def pair_regional_m_contracts():
     """RM1-RM4 — partition, world identity, inflation single-home, basis parity."""
     errs = []
@@ -5928,6 +6135,67 @@ def pair_exposure_verdicts_honest(summary=None):
     return out
 
 
+def pair_artefact_field_disposition(prefill_text=None, renderer_text=None, producer_texts=None):
+    """R15 (P10ad 09-Dec-2026; ISA-0726 / ISA-0988 / ISA-1023) - the ISA-0447 discipline for ARTEFACT FIELDS that are
+    not summary keys. email_prefill.ARTEFACT_FIELD_RENDERED declares, per field, the producer file, a marker the
+    producer must still write, and the builder. FAILS when: the declaration is absent or not a literal; a builder is
+    not defined in email_prefill; a builder is never CALLED from build_monthly_isa_email (declared + defined is not
+    consumed - ISA-0860); a producer no longer contains its marker (a dead declaration for a field nobody writes).
+    It verifies the decision and its wiring, not the data path (ISA-0382) - the renderer must-fires do that."""
+    import ast as _ast
+    if prefill_text is None:
+        prefill_text = _read("email_prefill.py")
+    if renderer_text is None:
+        renderer_text = _read("build_monthly_isa_email.py")
+    if not (prefill_text and renderer_text):
+        return ["R15: email_prefill.py or build_monthly_isa_email.py is unreadable - the artefact-field disposition "
+                "check could NOT run (R4.9)"]
+    try:
+        tree = _sc.parse_text(prefill_text)
+    except SyntaxError as e:
+        return ["R15: email_prefill.py does not parse (%s)" % e]
+    decl = None
+    for n in _sc.walk(tree):
+        if isinstance(n, _ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], _ast.Name) \
+                and n.targets[0].id == "ARTEFACT_FIELD_RENDERED":
+            try:
+                decl = _ast.literal_eval(n.value)
+            except Exception:                                            # noqa: BLE001
+                return ["R15: email_prefill.ARTEFACT_FIELD_RENDERED is not a literal - it must be readable without "
+                        "executing email_prefill"]
+    if not isinstance(decl, dict) or not decl:
+        return ["R15: email_prefill.ARTEFACT_FIELD_RENDERED is absent or empty - the artefact fields rendered by the "
+                "R15 pack have no declared disposition (ISA-0447)"]
+    # a call from the renderer's own _selftest is a TEST caller, not the email path (R5.4) - excluded
+    try:
+        _rt = _sc.parse_text(renderer_text)
+        _lines = renderer_text.splitlines(True)
+        for _f in _sc.walk(_rt):
+            if isinstance(_f, _ast.FunctionDef) and _f.name in ("_selftest", "selftest"):
+                for _i in range(_f.lineno - 1, getattr(_f, "end_lineno", _f.lineno)):
+                    _lines[_i] = "\n"
+        renderer_text = "".join(_lines)
+    except SyntaxError:
+        return ["R15: build_monthly_isa_email.py does not parse - the artefact-field disposition check could NOT run"]
+    errs = []
+    for field, spec in sorted(decl.items()):
+        b, prod, mk = (spec or {}).get("builder"), (spec or {}).get("producer"), (spec or {}).get("marker")
+        if not (b and prod and mk):
+            errs.append("R15: artefact field %r is declared without builder/producer/marker" % field)
+            continue
+        if not re.search(r"^def %s\s*\(" % re.escape(b), prefill_text, re.M):
+            errs.append("R15: artefact field %r names builder `%s`, which email_prefill does not define" % (field, b))
+        if not re.search(r"(?<![\w])%s\s*\(" % re.escape(b), renderer_text):
+            errs.append("R15: `%s` (renderer of %r) is never CALLED from build_monthly_isa_email - the field reaches no "
+                        "email (ISA-0860: declared + defined is not consumed)" % (b, field))
+        ptxt = (producer_texts or {}).get(prod) if producer_texts is not None else _read(prod)
+        if not ptxt:
+            errs.append("R15: producer %s of %r is unreadable - the disposition cannot be checked" % (prod, field))
+        elif mk not in ptxt:
+            errs.append("R15: producer %s no longer contains %r - %r is declared for a field nobody writes" % (prod, mk, field))
+    return errs
+
+
 def pair_summary_key_disposition(prerun_text=None, prefill_text=None, items=None, renderer_text=None):
     """ISA-0447 — EVERY top-level `summary[...]` key the pre-run writes must have a DECLARED
     disposition: rendered in the email, escalated through the pre-run warning list, declared out
@@ -6668,7 +6936,87 @@ def pair_cash_reserve_is_single_topup_control(root=None):
                 errs.append(f"D23/ISA-0544: {fn} line {node.lineno} READS `min_topup_gbp`. The "
                             f"per-ticket top-up floor is retired; read "
                             f"`stock_sleeve.cash_reserve_gbp` instead.")
+    # ⚑ ISA-0286 (P10y R9, 07-Dec-2026): THE CLASS, A THIRD NAME. monthly_isa_prerun passed a GBP 500
+    #   DRAWDOWN_BUFFER_GBP into drawdown_monitor.compute_reserve - an ARGUMENT, not a subtraction, so the half above
+    #   could not see it - and a fired drawdown review left GBP 500 behind while stocks were reduced by D23's GBP 250.
+    #   The buffer is RETIRED AS A CONTROL; any READ of it (attribute, name or getattr string) outside its declaration
+    #   homes is the defect. Prose naming it is not a read.
+    _RETIRED_READS = {"DRAWDOWN_BUFFER_GBP"}
+    _HOMES = {"scoring_config.py", "isa_rationale_ledger.py", os.path.basename(__file__)}
+    for fn in sorted(f for f in os.listdir(root) if f.endswith(".py")):
+        if fn in _HOMES:
+            continue
+        try:
+            tree = _sc.parse_path(os.path.join(root, fn))
+        except Exception:                                              # noqa: BLE001
+            continue
+        for node in _sc.walk(tree):
+            nm = None
+            if isinstance(node, _ast.Attribute) and node.attr in _RETIRED_READS:
+                nm = node.attr
+            elif isinstance(node, _ast.Name) and node.id in _RETIRED_READS:
+                nm = node.id
+            elif isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and node.func.id == "getattr" \
+                    and len(node.args) >= 2 and isinstance(node.args[1], _ast.Constant) \
+                    and node.args[1].value in _RETIRED_READS:
+                nm = node.args[1].value
+            if nm:
+                errs.append("D23/ISA-0286: %s line %d READS the retired %s. The D23 reserve "
+                            "(target_weights.stock_sleeve.cash_reserve_gbp) is the single residual-cash control; "
+                            "a second buffer withholds cash the framework does not declare." % (fn, node.lineno, nm))
     return errs
+
+
+def pair_fx_income_rate_single_reader(root=None):
+    """ISA-0831 T4 (P10z R10, 08-Dec-2026; 12-Nov form row, Raj 08-Dec 'Income-only, enforced'). FX_RATE_FRACTION /
+    FX_RATE_PCT (0.50%) is the AJ Bell INCOME-conversion charge; DEALING FX is tiered with ONE home
+    (extract_cash_statement.dealing_fx_gbp / DEALING_FX_TIERS, ISA-0810). Any READ of the income rate outside its home
+    (attribute, name, from-import or getattr string) is the defect - it is how H13 priced every deal at the wrong rate.
+    Prose naming it, and reading the reported `fx_rate_pct` key of a parse() result, are not cost reads."""
+    import ast as _ast
+    root = root or HERE
+    errs = []
+    _NAMES = {"FX_RATE_FRACTION", "FX_RATE_PCT"}
+    _HOMES = {"extract_cash_statement.py", "isa_rationale_ledger.py", os.path.basename(__file__)}
+    for fn in sorted(f for f in os.listdir(root) if f.endswith(".py")):
+        if fn in _HOMES:
+            continue
+        try:
+            tree = _sc.parse_path(os.path.join(root, fn))
+        except Exception:                                              # noqa: BLE001
+            continue
+        for node in _sc.walk(tree):
+            nm = None
+            if isinstance(node, _ast.Attribute) and node.attr in _NAMES:
+                nm = node.attr
+            elif isinstance(node, _ast.Name) and node.id in _NAMES:
+                nm = node.id
+            elif isinstance(node, _ast.ImportFrom):
+                hit = [a.name for a in node.names if a.name in _NAMES]
+                nm = hit[0] if hit else None
+            elif isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and node.func.id == "getattr" \
+                    and len(node.args) >= 2 and isinstance(node.args[1], _ast.Constant) and node.args[1].value in _NAMES:
+                nm = node.args[1].value
+            if nm:
+                errs.append("ISA-0831/FX: %s line %d READS the income-conversion rate %s. Dealing FX is tiered and has "
+                            "one home (extract_cash_statement.dealing_fx_gbp); the 0.50%% income rate costs no deal."
+                            % (fn, getattr(node, "lineno", 0), nm))
+    return errs
+
+
+def pair_rationale_form_expiry_horizon(today=None, days=35, upcoming_fn=None):
+    """ISA-1037 (P10z R11, 08-Dec-2026): WARN-grade advance notice of a capital-gating form AA expiring within `days` -
+    on its expiry verify() fails and the census goes RED (PD-WHOLE-ISA-RISK 31-Dec-2026 was found only by accident).
+    Never ERROR: the warning must not make a run refuse; the expiry itself is what the census enforces."""
+    try:
+        if upcoming_fn is None:
+            import isa_rationale_ledger as _irl
+            upcoming_fn = _irl.upcoming_form_expiries
+        rows = upcoming_fn(today=today, days=days)
+    except Exception as exc:                                          # noqa: BLE001
+        return [warn("pair_rationale_form_expiry_horizon: unreadable (%s) - R2.9" % exc)]
+    return [warn("ISA-1037: %s form analysis %s expires %s (within %d days) - re-accept it before then or the census "
+                 "goes RED and capital authority is refused" % (n, a, rb, days)) for n, a, rb in rows]
 
 
 def pair_min_hold_is_position_level(root=None):
@@ -7630,17 +7978,28 @@ def _latest_month_pair(root=None):
 # AFTER the assurance stages have finished writing run_context, so by the time this check runs
 # the file it compares against IS the complete one — the same asymmetry that made the original
 # defect possible (email_prefill reads a PARTIAL run_context; this check reads the FINAL one).
+def _standing_line(e, prefix):
+    """ISA-1026 (07-Dec-2026): find a standing line by CONTENT, not position. The first cut read [0]; when the S/O
+    line was prepended the Section C notice moved to [1] and the Dec-2026 contradiction passed (false green)."""
+    for l in ((e.get("s2_capital_allocation") or {}).get("standing_lines") or []):
+        if isinstance(l, str) and l.startswith(prefix):
+            return l
+    return ""
+
+
 _ABSENT_PATTERNS = (
     # (email_data JMESPath-ish getter, human label, matching run_context summary key)
-    (lambda e: ((e.get("s2_capital_allocation") or {}).get("standing_lines") or [None])[0] or "",
+    (lambda e: _standing_line(e, "Total ISA expected return"),
      "Section C / Total ISA expected return standing line", "return_architecture"),
+    (lambda e: _standing_line(e, "Active sell-off"),
+     "s2 Active sell-off standing line", "sell_off"),
     (lambda e: (((e.get("s2_capital_allocation") or {}).get("capital_router") or {})
                 .get("absent_line") or ""),
      "s2.capital_allocation.capital_router.absent_line", "capital_destination"),
     (lambda e: (((e.get("s7_stock_sleeve") or {}).get("v21") or {}).get("absent_line") or ""),
      "s7.stock_sleeve.v21.absent_line", "v21"),
 )
-_ABSENT_WORDS = re.compile(r"\bNOT COMPUTED\b|\bABSENT\b", re.I)
+_ABSENT_WORDS = re.compile(r"\bNOT COMPUTED\b|\bABSENT\b|\bNOT MEASURED\b", re.I)    # ISA-1026: + sell-off
 
 
 def _latest_run_context(root=None):
@@ -7929,6 +8288,7 @@ def check_all(tagged: bool = False, since_ts=None, fire_counts=None, sync_manife
     errs += _tally("pair_retrospectives_ingested", pair_retrospectives_ingested())       # ISA-0229 / ISA-0231 (12-Aug-2026)
     errs += _tally("pair_vci_decision_captured", pair_vci_decision_captured())   # ISA-0686 (20-Sep-2026)
     errs += _tally("pair_held_issuer_coverage", pair_held_issuer_coverage())     # ISA-0713 (20-Sep-2026)
+    errs += _tally("pair_system_acceptance_health", pair_system_acceptance_health())   # ISA-0995 L3-L5 (06-Dec-2026)
     errs += _tally("pair_single_binary_budget_authority", pair_single_binary_budget_authority())  # ISA-0706
     errs += _tally("pair_one_risk_share_authority", pair_one_risk_share_authority())          # ISA-0708
     errs += _tally("pair_binary_fields_have_separate_consumers", pair_binary_fields_have_separate_consumers())  # ISA-0688
@@ -7950,12 +8310,16 @@ def check_all(tagged: bool = False, since_ts=None, fire_counts=None, sync_manife
     errs += _tally("pair_register_fourc_complete", pair_register_fourc_complete())       # ISA-0337 (13-Aug-2026)
     errs += _tally("pair_target_weights_bucket_reconciliation", pair_target_weights_bucket_reconciliation())   # ISA-0394 root (20-Aug-2026)
     errs += _tally("pair_phase_switch_retired", pair_phase_switch_retired())              # ISA-0808 (11-Oct-2026)
+    errs += _tally("pair_vci_subsleeve_cap_retired", pair_vci_subsleeve_cap_retired())  # ISA-0908 (03-Dec-2026)
+    errs += _tally("pair_vci_sizing_single_rule", pair_vci_sizing_single_rule())        # ISA-0989 (03-Dec-2026)
+    errs += _tally("pair_vci_state_and_trim_authority", pair_vci_state_and_trim_authority())  # ISA-0840/0990 (03-Dec-2026)
     errs += _tally("pair_capital_routing_one_rule", pair_capital_routing_one_rule())      # ISA-0858 (12-Oct-2026)
     errs += _tally("pair_run_context_retired_rules", pair_run_context_retired_rules())    # ISA-0905/0906 (28-Oct-2026)
     errs += _tally("pair_contribution_single_home", pair_contribution_single_home())      # ISA-0851 (11-Oct-2026)
     errs += _tally("pair_one_funding_figure", pair_one_funding_figure())                  # ISA-0857 (11-Oct-2026)
     errs += _tally("pair_build_readiness_declared", pair_build_readiness_declared())      # ISA-0399 (20-Aug-2026)
     errs += _tally("pair_lookthrough_xray_reconciliation", pair_lookthrough_xray_reconciliation())        # XR1 — ISA-0407 (20-Aug-2026)
+    errs += _tally("pair_skill_shell_no_windows_path", pair_skill_shell_no_windows_path())   # ISA-0876 (P10u R6)
     errs += _tally("pair_regional_m_contracts", pair_regional_m_contracts())                   # RM1-RM4 — ISA-0160 (20-Aug-2026)
     errs += _tally("pair_fund_expected_return_contracts", pair_fund_expected_return_contracts())         # FE1-FE4 — ISA-0328 (20-Aug-2026)
     errs += _tally("pair_adoption_gate_refuses", pair_adoption_gate_refuses())                  # ISA-0409 (20-Aug-2026)
@@ -7996,12 +8360,15 @@ def check_all(tagged: bool = False, since_ts=None, fire_counts=None, sync_manife
         errs += _tally("pair_v21_modules_executed", pair_v21_modules_executed())                # A11 / ISA-0354
         errs += _tally("pair_v21_summary_has_renderer", pair_v21_summary_has_renderer())            # ISA-0439
         errs += _tally("pair_summary_key_disposition", pair_summary_key_disposition())             # ISA-0447 (26-Aug-2026)
+        errs += _tally("pair_artefact_field_disposition", pair_artefact_field_disposition())       # R15 ISA-0726/0988/1023
         errs += _tally("pair_lean_carries_every_warning", pair_lean_carries_every_warning())       # ISA-0642 (19-Oct-2026)
         errs += _tally("pair_exposure_verdicts_honest", pair_exposure_verdicts_honest())           # B08-R02 P-B6 (19-Oct-2026)
         errs += _tally("pair_single_sizing_authority", pair_single_sizing_authority())             # ISA-0442 (26-Aug-2026)
     except Exception as _e:                                    # noqa: BLE001
         errs.append(f"ISA-0354: the V2.1-A checks could NOT run ({type(_e).__name__}: {_e}). "
                     f"Reported, never silently skipped (R4.9)")
+    errs += _tally("pair_fx_income_rate_single_reader", pair_fx_income_rate_single_reader())   # ISA-0831 T4 (08-Dec-2026)
+    errs += _tally("pair_rationale_form_expiry_horizon", pair_rationale_form_expiry_horizon())   # ISA-1037 (08-Dec-2026)
     errs += _tally("pair_cash_reserve_is_single_topup_control", pair_cash_reserve_is_single_topup_control())   # D23 / ISA-0544 (02-Sep-2026)
     errs += _tally("pair_min_hold_is_position_level", pair_min_hold_is_position_level())             # D24 / ISA-0545 (02-Sep-2026)
     errs += _tally("pair_orchestrator_parity", pair_orchestrator_parity())
@@ -8052,6 +8419,7 @@ def check_all(tagged: bool = False, since_ts=None, fire_counts=None, sync_manife
         errs += _tally("pair_monthly_no_trades_log", pair_monthly_no_trades_log())                    # ISA-0124/0759 (26-Sep-2026)
         errs += _tally("pair_investment_case_single_homes", pair_investment_case_single_homes())      # ISA-0760 (27-Sep-2026)
         errs += _tally("pair_thesis_journal_integrity", pair_thesis_journal_integrity())              # ISA-0760 (27-Sep-2026)
+        errs += _tally("pair_held_thesis_contract_coverage", pair_held_thesis_contract_coverage())    # ISA-0983 (P10ag R17)
         errs += _tally("pair_prerun_forward_led_authority", pair_prerun_forward_led_authority())      # ISA-0759 (26-Sep-2026)
         errs += _tally("pair_monthly_prerun_stages", pair_monthly_prerun_stages(mctx, prerun))
         errs += _tally("pair_monthly_prerun_reads", pair_monthly_prerun_reads(mctx))
@@ -8114,6 +8482,52 @@ def check_all(tagged: bool = False, since_ts=None, fire_counts=None, sync_manife
 
 
 def _selftest():
+    # ---- ISA-1037 (P10z R11): advance expiry warning is WARN-grade -----------------------------------------
+    _w1037 = pair_rationale_form_expiry_horizon(upcoming_fn=lambda today=None, days=35: [("RISK_APPETITE", "PD-X", "2026-12-31")])
+    assert _w1037 and all(isinstance(x, dict) and x.get("severity") == WARN for x in _w1037), \
+        "ISA-1037 MUST-FIRE: an expiring form AA yields a WARN-grade line"
+    assert pair_rationale_form_expiry_horizon(upcoming_fn=lambda today=None, days=35: []) == [], \
+        "ISA-1037 NEGATIVE CONTROL: nothing expiring -> no line"
+    # ---- ISA-0831 T4 (P10z R10): the 0.50% income FX rate has one reader ------------------------------------
+    import tempfile as _tf_fx
+    with _tf_fx.TemporaryDirectory() as _td:
+        with open(os.path.join(_td, "zz_deal.py"), "w", encoding="utf-8") as _fh:
+            _fh.write("from extract_cash_statement import FX_RATE_FRACTION as F\ncost = 1000 * F\n")
+        assert any("ISA-0831/FX" in e for e in pair_fx_income_rate_single_reader(root=_td)), \
+            "ISA-0831/FX MUST-FIRE: costing a deal from the income FX rate must be an error"
+        os.remove(os.path.join(_td, "zz_deal.py"))
+        with open(os.path.join(_td, "zz_rep.py"), "w", encoding="utf-8") as _fh:
+            _fh.write('"""FX_RATE_FRACTION is the income rate (ISA-0831)."""\nr = {}.get("fx_rate_pct")\n')
+        assert not any("ISA-0831/FX" in e for e in pair_fx_income_rate_single_reader(root=_td)), \
+            "ISA-0831/FX NEGATIVE CONTROL: prose and the reported fx_rate_pct key are not cost reads"
+    assert pair_fx_income_rate_single_reader() == [], pair_fx_income_rate_single_reader()
+    # ---- ISA-0286 (P10y R9): no read of the retired DRAWDOWN_BUFFER_GBP --------------------------------
+    import tempfile as _tf0286
+    with _tf0286.TemporaryDirectory() as _td:
+        with open(os.path.join(_td, "target_weights.json"), "w", encoding="utf-8") as _fh:
+            json.dump({"stock_sleeve": {"cash_reserve_gbp": 250}}, _fh)
+        with open(os.path.join(_td, "zz_reader.py"), "w", encoding="utf-8") as _fh:
+            _fh.write("import scoring_config as c\nb = getattr(c, 'DRAWDOWN_BUFFER_GBP', 500.0)\n")
+        assert any("ISA-0286" in e for e in pair_cash_reserve_is_single_topup_control(root=_td)), \
+            "ISA-0286 MUST-FIRE: a getattr read of the retired buffer must be an error"
+        os.remove(os.path.join(_td, "zz_reader.py"))                       # parse cache is keyed by path
+        with open(os.path.join(_td, "zz_prose.py"), "w", encoding="utf-8") as _fh:
+            _fh.write('"""DRAWDOWN_BUFFER_GBP was retired (ISA-0286)."""\nb = 250\n')
+        assert not any("ISA-0286" in e for e in pair_cash_reserve_is_single_topup_control(root=_td)), \
+            "ISA-0286 NEGATIVE CONTROL: prose naming the retired buffer is not a read"
+    assert not any("ISA-0286" in e for e in pair_cash_reserve_is_single_topup_control()), \
+        pair_cash_reserve_is_single_topup_control()
+    # ---- ISA-0288 (P10y R9): the declared DRAWDOWN_TRANCHES literal (no reader) equals the S3/B04 derived set ----
+    import drawdown_monitor as _ddm0288, scoring_config as _sc0288
+    assert sorted(_sc0288.DRAWDOWN_TRANCHES) == _ddm0288._thresholds(), \
+        ("ISA-0288: scoring_config.DRAWDOWN_TRANCHES %r drifted from the S3/B04 policy set %r"
+         % (_sc0288.DRAWDOWN_TRANCHES, _ddm0288._thresholds()))
+    # ---- ISA-0876 (P10u R6): no Windows path inside a SKILL shell block -----------------------------
+    assert pair_skill_shell_no_windows_path({"x/SKILL.md": "```bash\npython3 \"C:\\Users\\r\\s.py\"\n```\n"}), \
+        "ISA-0876 MUST-FIRE: a C:\\ path in a bash block must be an error"
+    assert not pair_skill_shell_no_windows_path({"x/SKILL.md": "Folder: `C:\\Users\\r`\n```bash\ncd \"$HOME/mnt/ISA\"\n```\n"}), \
+        "ISA-0876 NEGATIVE CONTROL: a prose Windows reference outside a code block is allowed"
+    assert not pair_skill_shell_no_windows_path(), pair_skill_shell_no_windows_path()
     # ---- ISA-0710 (25-Sep-2026): one excluded-directory authority ------------------------------
     assert not pair_excluded_dirs_single_home(), pair_excluded_dirs_single_home()
     def _leaky(root):
@@ -8238,6 +8652,30 @@ def _selftest():
         "ISA-0858 MUST-FIRE: undeclared bands are an ERROR"
     assert pair_capital_routing_one_rule(tw=_tw858, run_context="x", engine_src="capital = deployable - reserve"), \
         "ISA-0858 MUST-FIRE: an engine that does not read the waterfall is an ERROR"
+    # ISA-0840 / ISA-0990 MUST-FIRE / NEGATIVE CONTROL (03-Dec-2026)
+    assert pair_vci_state_and_trim_authority(surfaces={"Run_Context_VCI_Task.md": "1. `project_isa_vci_portfolio.md` - current holdings"}), "ISA-0840 MUST-FIRE"
+    assert pair_vci_state_and_trim_authority(surfaces={"Run_Context_VCI_Task.md": "- **2x entry:** Sell 25\u201333% of position."}), "ISA-0990 MUST-FIRE"
+    assert pair_vci_state_and_trim_authority(surfaces={"Run_Context_VCI_Task.md": "- Structural: Reduce position to 50% of original"}), "ISA-0990 MUST-FIRE (50%)"
+    _ok840 = {"Run_Context_VCI_Task.md": "`project_isa_vci_portfolio.md` is optional NARRATIVE only (ISA-0840)\n"
+                                         "the former 25-33% trim schedule is retired (ISA-0990)\n# Version 1.1 project_isa_flags.md\n"}
+    assert pair_vci_state_and_trim_authority(surfaces=_ok840) == [], ("ISA-0840 NEGATIVE CONTROL", pair_vci_state_and_trim_authority(surfaces=_ok840))
+    # ISA-0989 MUST-FIRE / NEGATIVE CONTROL (03-Dec-2026)
+    for _bad989 in ("- Per position: 1.0–1.5% (~£1,380); max 3–4 simultaneous positions",
+                    "Exceptional: size to 1.5% upper bound", "- **Maximum position size:** 1.0% of ISA", "at the §9.2 starter size"):
+        assert pair_vci_sizing_single_rule(surfaces={"Run_Context_VCI_Task.md": _bad989}), ("ISA-0989 MUST-FIRE", _bad989)
+    _ok989 = {"Run_Context_VCI_Task.md": "# Version: 1.12 | 1.0% ACS>=80, 0.75% 75-79\nthe former 1.0-1.5% sizes are superseded (ISA-0989)\n"
+                                         "opens at the STARTER rung, 3.5% of ISA; <= 1.5% ISA expected-loss budget\n"}
+    assert pair_vci_sizing_single_rule(surfaces=_ok989) == [], ("ISA-0989 NEGATIVE CONTROL: version history, the decision record, "
+                                                                "3.5% and the 1.5% budget are not claims", pair_vci_sizing_single_rule(surfaces=_ok989))
+    assert pair_vci_sizing_single_rule(surfaces={"Run_Context_X.md": None}), "ISA-0989: unreadable surface is UNMEASURED, not clean"
+    # ISA-0908 MUST-FIRE / NEGATIVE CONTROL (03-Dec-2026)
+    _bad908 = {"Run_Context_VCI_Task.md": "- Sub-sleeve: max 5% of total ISA portfolio"}
+    assert pair_vci_subsleeve_cap_retired(surfaces=_bad908), "ISA-0908 MUST-FIRE: an operative 5% sub-sleeve cap ERRORs"
+    _ok908 = {"Run_Context_VCI_Task.md": "the former 5% sub-sleeve cap was retired (ISA-0908)\nsum <= 1.5% ISA asymmetric budget\n"
+                                         "35% sleeve-risk ceiling; 5% position cap on a fund"}
+    assert pair_vci_subsleeve_cap_retired(surfaces=_ok908) == [], ("ISA-0908 NEGATIVE CONTROL: the retirement record, 1.5%%, "
+                                                                   "35%% and a non-asymmetric 5%% are not claims", pair_vci_subsleeve_cap_retired(surfaces=_ok908))
+    assert pair_vci_subsleeve_cap_retired(surfaces={"Run_Context_X.md": None}), "ISA-0908: unreadable surface is UNMEASURED, not clean"
     _e808 = lambda **kw: [x for x in pair_phase_switch_retired(**{**dict(tw=_tw_ok, sources=_src_ok, run_context=_rc_ok), **kw})
                           if _norm(x)["severity"] == ERROR]
     assert not _e808(), "ISA-0808 NEGATIVE CONTROL: retired config + non-reading code + status-only Run_Context is clean"
@@ -8638,6 +9076,19 @@ def _selftest():
     assert pair_prerun_forward_led_authority({"s": "admission uses the floor + decay (`FLUID_POOL_DECAY`)\n"}), \
         "ISA-0759 negative control: decay-based carry-forward admission must FAIL"
     assert not pair_monthly_no_trades_log(), pair_monthly_no_trades_log()
+    # ── ISA-0983 part 2 (P10ag R17): held thesis-contract coverage ──
+    _lin983 = {"NEW": {"state": "NOT_CAPTURED_CONTEMPORANEOUSLY", "thesis_contract_id": None},
+               "OLD": {"state": "NOT_CAPTURED_CONTEMPORANEOUSLY", "thesis_contract_id": None},
+               "COV": {"state": "ENTRY_CONTEMPORANEOUS", "thesis_contract_id": "TC-COV-1"}}
+    _ent983 = {"NEW": "2026-11-02", "OLD": "2026-04-06", "COV": "2026-10-05", "UNK": None}
+    _e983 = pair_held_thesis_contract_coverage(held=["NEW", "OLD", "COV"], entry_date=_ent983.get, lineage=_lin983.get)
+    assert len(_e983) == 1 and "NEW" in _e983[0], ("MUST-FIRE ISA-0983: a held stock bought under the contract regime "
+                                                   "with no contract FAILS; the legacy holding does not", _e983)
+    assert not pair_held_thesis_contract_coverage(held=["OLD", "COV"], entry_date=_ent983.get, lineage=_lin983.get), \
+        "NEGATIVE CONTROL ISA-0983: all regime entries covered, legacy typed -> clean"
+    assert any("UNK" in e for e in pair_held_thesis_contract_coverage(held=["UNK"], entry_date=_ent983.get,
+                                                                      lineage=_lin983.get)), \
+        "MUST-FIRE ISA-0983: an unknown entry date is not a clean result"
     # ISA-0761 — intramonth + alert CLI + S5 banners
     assert pair_prerun_forward_led_authority({"vci": "Gated by X (default off — activate in S5).\n"}), \
         "MUST-FIRE (ISA-0761): 'default off - activate in S5' on a live capability must fire"
@@ -8775,6 +9226,31 @@ def _selftest():
     assert _rfc877.cc_hard_errors("Traceback (most recent call last):\n", 1), \
         "ISA-0877 MUST-FIRE: a consistency_check crash (no verdict line) is a failure, never a pass"
     assert _rfc877.cc_hard_errors("ALL PAIRS GREEN\n", 0) == []
+    _h995 = pair_system_acceptance_health(health_fn=lambda: {"findings": [{"severity": "ERROR", "message": "rejected"},
+                                                                          {"severity": "WARN", "message": "no rehearsal"}]})
+    assert _norm(_h995[0])["message"].startswith("[ACCEPTANCE ERROR]") and _norm(_h995[1])["severity"] == WARN, \
+        "ISA-0995 L5 MUST-FIRE: an acceptance-health ERROR surfaces tagged [ACCEPTANCE ERROR]"
+    assert all(_norm(x)["severity"] == WARN for x in _h995), \
+        "ISA-0995 NEGATIVE CONTROL: the pair never makes the pre-run refuse to commit (WARN-grade in check_all)"
+    assert pair_system_acceptance_health(health_fn=lambda: {"findings": []}) == [], "ISA-0995 NEGATIVE CONTROL: healthy -> silent"
+    # ── ISA-0992: before the cycle's pre-run the pair reads the prior month's book; after it, absence is an ERROR ──
+    import datetime as _d992
+    def _rep992(avail):
+        def _f(m, r):
+            if m in avail:
+                return {"month": m, "state": "COMPLETE"}
+            return {"month": m, "state": "NO_PORTFOLIO", "why": "portfolio_data_%s.json is absent (fixture)" % m}
+        return _f
+    assert _prerun_due_date("dec_2026") == _d992.date(2026, 12, 5) and _prerun_due_date("jan_2027") == _d992.date(2027, 1, 2)
+    assert pair_held_issuer_coverage(report_fn=lambda m, r: _rep992({"nov_2026"})(m or "dec_2026", r),
+                                     today=_d992.date(2026, 12, 4)) == [], \
+        "⚑ ISA-0992 MUST-FIRE: on the first Friday (before the pre-run) the prior month's complete book passes X-A2"
+    _e992 = pair_held_issuer_coverage(report_fn=lambda m, r: _rep992({"nov_2026"})(m or "dec_2026", r),
+                                      today=_d992.date(2026, 12, 6))
+    assert _e992 and _norm(_e992[0])["severity"] == ERROR, \
+        "ISA-0992 NEGATIVE CONTROL: after the pre-run date an absent cycle book is still an ERROR"
+    assert pair_held_issuer_coverage(month="dec_2026", report_fn=_rep992({"nov_2026"}), today=_d992.date(2026, 12, 4)), \
+        "ISA-0992 NEGATIVE CONTROL: an EXPLICIT month is never silently substituted"
 
     # ── ISA-0590 — the register gate must not fire on the run's OWN outputs, and must still
     #    fire on everything else. Three assertions, because the middle one is the whole fix and
@@ -9166,6 +9642,17 @@ def _selftest():
     }
     _rc0618_populated = {"summary": {"return_architecture": {"section_c": {"value_pct": 11.6}},
                                      "capital_destination": {"x": 1}, "v21": {"y": 1}}}
+    # ⚑ ISA-1026 MUST-FIRE: the Dec-2026 shape - the Section C notice at standing_lines[1] behind the S/O line, and
+    #   the sell-off notice while summary.sell_off is populated.
+    _e1026 = {"s2_capital_allocation": {"standing_lines": [
+        "S/O: PAUSED month 6", "Total ISA expected return: NOT COMPUTED this run - Step 6.08 did not produce a Section C.",
+        "Drawdown: -4.5%", "Active sell-off (ISA-0907): NOT MEASURED by this run's pre-run - fund trims may not fund stock purchases"]}}
+    _rc1026 = {"summary": {"return_architecture": {"section_c_pct": 12.12}, "sell_off": {"any_trim": {"state": "CLEAR"}}}}
+    _x1026 = pair_email_absent_notice_contradicts_run_context(_e1026, _rc1026)
+    assert len(_x1026) == 2 and any("Section C" in x for x in _x1026) and any("sell-off" in x for x in _x1026), \
+        "ISA-1026 MUST-FIRE: both notices are found by content, not position (%r)" % _x1026
+    assert not pair_email_absent_notice_contradicts_run_context(_e1026, {"summary": {}}), \
+        "ISA-1026 NEGATIVE CONTROL: a notice is right when the run_context really lacks the key"
     _errs0618 = pair_email_absent_notice_contradicts_run_context(_e0618, _rc0618_populated)
     assert len(_errs0618) == 3, \
         f"ISA-0618 POSITIVE CONTROL: the exact 06-Sep defect shape (3 absent notices, all " \

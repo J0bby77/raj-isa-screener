@@ -635,6 +635,24 @@ def _verdict(value, on_track, watch, labels=("On track", "Watch", "Flag")):
     return labels[2]
 
 
+NOT_INDEPENDENT = "NOT_INDEPENDENT"
+
+
+def _independence(inputs, basis, kinds=("stock",)):
+    """ISA-0161 (07-Dec-2026). Is the sleeve's value on `basis` evidence, or the band's own input?
+
+    Section B's on-track band is anchor + STOCK_SLEEVE_PREMIUM_PP, and so is every stock's declared
+    prior (`prior_pct`). When EVERY covered stock's value on `basis` is its own prior, the sleeve
+    average IS the band and the comparison is true by construction - not evidence that the sleeve
+    is on track. Mechanical and basis-agnostic: it also fires on `shrunk` when no stock has forward
+    data, and stops firing the day a calibrated per-stock E[r] (ISA-0744) becomes the basis."""
+    rows = [i for i in inputs if i["kind"] in kinds and i["er_by_basis"].get(basis) is not None]
+    at_prior = [i for i in rows if i.get("prior_pct") is not None
+                and abs(float(i["er_by_basis"][basis]) - float(i["prior_pct"])) < 1e-9]
+    state = NOT_INDEPENDENT if rows and len(at_prior) == len(rows) else "INDEPENDENT"
+    return {"state": state, "n_covered": len(rows), "n_at_prior": len(at_prior), "basis": basis}
+
+
 def sections(inputs, basis, thr, anchor_pct):
     """Sections A / B / C, mechanically, with the identity between two aggregation paths
     ASSERTED rather than assumed (I-RA-2)."""
@@ -681,6 +699,17 @@ def sections(inputs, basis, thr, anchor_pct):
         "cash_sleeve": c_cash,
         "identity_check": identity,
     })
+    # ⚑ ISA-0161 (07-Dec-2026). A verdict that is true by construction is withheld, not printed.
+    sb["independence"] = _independence(inputs, basis)
+    if sb["independence"]["state"] == NOT_INDEPENDENT and sb.get("verdict") is not None:
+        sb["verdict_withheld"] = sb.pop("verdict")
+        sb["verdict"] = NOT_INDEPENDENT
+        sb["verdict_note"] = (
+            "every covered stock's expected return on basis '%s' is its declared prior (A19 anchor + %.1fpp), "
+            "which is also the on-track band - the comparison is true by construction and is NOT evidence the "
+            "share sleeve is on course (ISA-0161). The forward 12-24m E[r] is published in basis_study "
+            "('realised') as an UNCALIBRATED informational comparator (ISA-0724/ISA-0744) and carries no "
+            "verdict." % (basis, STOCK_SLEEVE_PREMIUM_PP))
     # I-RA-4. Below the coverage floor no verdict is issued at all.
     for s in (sa, sb, sc):
         cov = s.get("coverage")
@@ -2162,6 +2191,25 @@ def _selftest():
     st = sections(thin, "declared_prior", t, a)
     ok(st["section_a"]["verdict"] == "INSUFFICIENT_COVERAGE", "below the floor, no verdict")
     ok(st["section_a"].get("verdict_withheld") is not None, "the withheld verdict must be retained")
+
+    # ── ISA-0161: Section B is withheld when it is true by construction ──────────────
+    _pr = round(a + STOCK_SLEEVE_PREMIUM_PP, 4)
+    _taut = [_mk("F1", "F1", "fund", 80.0, 100.0, {"declared_prior": 9.0}, []),
+             _mk("S1", "S1", "stock", 10.0, 100.0, {"declared_prior": _pr, "realised": 30.0}, [], prior_pct=_pr),
+             _mk("S2", "S2", "stock", 10.0, 100.0, {"declared_prior": _pr, "realised": None}, [], prior_pct=_pr)]
+    _tt = sections(_taut, "declared_prior", t, a)
+    ok(_tt["section_b"]["verdict"] == NOT_INDEPENDENT, "ISA-0161 MUST-FIRE: all stocks at prior -> NOT_INDEPENDENT")
+    ok(_tt["section_b"]["verdict_withheld"] == "On track", "ISA-0161: the would-be label is retained")
+    ok(_tt["section_b"]["independence"]["n_at_prior"] == 2, "ISA-0161: both covered stocks counted")
+    ok(_tt["section_a"]["verdict"] not in (None, NOT_INDEPENDENT), "ISA-0161: Section A untouched")
+    _tr = sections(_taut, "realised", t, a)
+    ok(_tr["section_b"]["verdict"] != NOT_INDEPENDENT, "ISA-0161 NEGATIVE: a forward value is evidence -> real verdict")
+    _taut2 = [dict(_taut[1], er_by_basis=dict(_taut[1]["er_by_basis"], declared_prior=_pr + 0.5))] + _taut[:1] + _taut[2:]
+    ok(sections(_taut2, "declared_prior", t, a)["section_b"]["verdict"] != NOT_INDEPENDENT,
+       "ISA-0161 NEGATIVE: one stock off its prior -> the sleeve value is evidence")
+    _ts = sections(_taut, "shrunk", t, a)
+    ok(_ts["section_b"]["verdict"] in (None, "INSUFFICIENT_COVERAGE") or "independence" in _ts["section_b"],
+       "ISA-0161: shrunk basis carries the independence block")
 
     # ── verdict bands ────────────────────────────────────────────────────────────────
     ok(_verdict(a + 1, round(a, 1), round(a - 0.9, 1)) == "On track", "band: on track")

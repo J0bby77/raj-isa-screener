@@ -44,7 +44,10 @@ import os
 from typing import Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HV_METHOD_VERSION = "HV-1.3"   # 1.3 (ISA-0984, 02-Dec-2026): EV revenue growth aligned to the 12-month horizon
+HV_METHOD_VERSION = "HV-1.4"   # 1.4 (ISA-0930, 02-Dec-2026): trailing-vintage gate + covered-FY issuer-guidance
+                               #     overlay (margin path, mandatory low-end / carried-forward sensitivities,
+                               #     P/E guidance-vs-consensus trigger) - see the ISA-0930 section
+                               # 1.3 (ISA-0984, 02-Dec-2026): EV revenue growth aligned to the 12-month horizon
                                #     + (ISA-0985, same release): typed share-source ladder for the EV denominator
                                # 1.1 (ISA-0747/0197): period normalisation + three-currency basis
                                # 1.2 (ISA-0197 FX closure 24-Sep): ECB SDMX FX authority (ecb_fx), exp(+-sigma)
@@ -619,10 +622,283 @@ def ev_route(rec, r, as_of, *, p0=None, hurdle_pct=None, fx=None):
                 dividend_lower_bound=(dstate not in ("PRESENT", "ZERO")))
 
 
+# ── ISA-0930 (HV-1.4, 02-Dec-2026, AA ISA-0930-ER12-METHOD-2026-12-02 a662c531) ────────────────────────────
+# (B1) TRAILING-VINTAGE GATE - restrict-only. ER12 pairs a same-day, post-news price with the provider's trailing
+#      statements. When the issuer has published a report for a period AFTER the TTM's following quarter (on or
+#      before as_of) the trailing figures are a superseded vintage: the EV route is STALE (authoritative) or its
+#      cross-check is flagged (REVIEW). A record without captured report dates reads UNKNOWN - recorded, never
+#      a refusal and never 'current' (records captured before HV-1.4 carry none).
+# (B2) COVERED-FY GUIDANCE MARGIN PATH - the EV central holds margin constant (TTM EBITDA cancels). An ADMITTED
+#      issuer guidance row (issuer_freshness.gate_disclosures, re-run by the engine at decision time) sets the
+#      margin ONLY for the fiscal segment it covers (FY0 or FY1, midpoint); uncovered segments keep the TTM margin.
+#      Mandatory sensitivities (never stress flags): guidance low end; guided level carried forward. A guidance
+#      row whose definition is not reconciled (SENSITIVITY_ONLY) enters as a mandatory sensitivity only.
+# (B3) P/E GUIDANCE-vs-CONSENSUS - guided EPS outside the consensus low..high for its FY -> REVIEW trigger only;
+#      consensus EPS is never replaced.
+# The overlay never rewrites the stored mechanical case (ISA-0722): it returns a NEW case + before/after.
+# Rollback (R4.13): ER12_GUIDANCE_OVERLAY = False -> HV-1.3 behaviour; VINTAGE_GATE = False -> no vintage gate.
+ER12_GUIDANCE_OVERLAY = True
+VINTAGE_GATE = True
+VINTAGE_GRACE_DAYS = 0          # days after a newer report before the trailing vintage reads STALE (R12.3)
+NEXT_QUARTER_DAYS = 91          # a report dated after ttm_end + one quarter covers a later period
+MRQ_LATER_DAYS = 45             # info.mostRecentQuarter this far past the TTM end = a LATER quarter is reported
+                                # (tolerates 52/53-week period-end conventions; R12.3)
+VINTAGE_CURRENT, VINTAGE_STALE, VINTAGE_UNKNOWN = "CURRENT", "STALE_TRAILING", "UNKNOWN"
+GUIDANCE_SEGMENTS = ("FY0", "FY1")
+
+
+def vintage_state(rec, as_of, ttm_end=None) -> dict:
+    """ISA-0930 B1 -> {state CURRENT|STALE_TRAILING|UNKNOWN, ttm_end, newer_reports, why}. Never raises."""
+    as_of = _date(as_of)
+    if ttm_end is None:
+        try:
+            ft = flow_ttm(rec, as_of=as_of)
+            ttm_end = ft.get("end") if ft.get("state") == VALID else None
+        except Exception:                                               # noqa: BLE001
+            ttm_end = None
+    te = _d(ttm_end) if ttm_end is not None else None
+    out = {"state": VINTAGE_UNKNOWN, "ttm_end": str(te) if te else None, "newer_reports": [],
+           "grace_days": VINTAGE_GRACE_DAYS}
+    rd = rec.get("report_dates")
+    _mq = _num((rec.get("info") or {}).get("mostRecentQuarter"))
+    mrq = datetime.datetime.utcfromtimestamp(_mq).date() if _mq is not None else None
+    out["most_recent_quarter"] = str(mrq) if mrq else None
+    if mrq is None and (rec.get("report_dates_state") == "UNAVAILABLE" or not isinstance(rd, list)):
+        return dict(out, why="neither the provider's latest reported quarter nor report dates are captured - "
+                             "vintage UNKNOWN, recorded, never read as current")
+    if te is None or as_of is None:
+        return dict(out, why="TTM end or as_of unknown - vintage cannot be placed")
+    if mrq is not None and te + datetime.timedelta(days=MRQ_LATER_DAYS) < mrq <= as_of:
+        return dict(out, state=VINTAGE_STALE, newer_reports=["quarter ending %s" % mrq],
+                    why="the provider already records a later reported quarter (ending %s) than the trailing "
+                        "statements used (TTM ends %s): a superseded vintage (ISA-0930)" % (mrq, te))
+    cut = te + datetime.timedelta(days=NEXT_QUARTER_DAYS)
+    lim = as_of - datetime.timedelta(days=VINTAGE_GRACE_DAYS)
+    newer = sorted(str(d) for d in (_d(x) for x in (rd if isinstance(rd, list) else [])) if d is not None and cut < d <= lim)
+    if newer:
+        return dict(out, state=VINTAGE_STALE, newer_reports=newer,
+                    why="issuer reported on %s, after the TTM's following quarter (TTM ends %s): the trailing "
+                        "statements are a superseded vintage (ISA-0930)" % (newer[-1], te))
+    return dict(out, state=VINTAGE_CURRENT, why=None)
+
+
+def fy_segment(fiscal_period, fy0_end) -> Optional[str]:
+    """'FY0'/'FY1' or 'FY<yyyy>' (fiscal year ENDING in yyyy) -> 'FY0'/'FY1' relative to the record's FY0;
+    anything else (FY2+, quarters, unparseable) -> None (uncovered: never extrapolated)."""
+    fp = str(fiscal_period or "").strip().upper().replace(" ", "")
+    if fp in GUIDANCE_SEGMENTS:
+        return fp
+    f0 = _d(fy0_end) if not isinstance(fy0_end, datetime.date) else fy0_end
+    if f0 is None or not fp.startswith("FY") or not fp[2:].isdigit() or len(fp[2:]) != 4:
+        return None
+    k = int(fp[2:]) - f0.year
+    return {0: "FY0", 1: "FY1"}.get(k)
+
+
+def _row_margin(row, rev_by_seg):
+    """A guidance row -> (low, mid, high) margin fractions, or None. EBITDA_MARGIN in PCT or FRACTION; an absolute
+    EBITDA row is divided by the SAME segment's consensus revenue (reporting currency, already scaled)."""
+    lo, hi, pt = _num(row.get("low")), _num(row.get("high")), _num(row.get("point"))
+    if pt is None and lo is not None and hi is not None:
+        pt = (lo + hi) / 2.0
+    if pt is None:
+        return None
+    lo = lo if lo is not None else pt
+    hi = hi if hi is not None else pt
+    m = str(row.get("metric") or "").upper()
+    if m == "EBITDA_MARGIN":
+        k = 100.0 if str(row.get("unit") or "PCT").upper() == "PCT" else 1.0
+        return lo / k, pt / k, hi / k
+    if m == "EBITDA":
+        rev = rev_by_seg.get(row.get("_segment"))
+        mult = {"UNIT": 1.0, "THOUSAND": 1e3, "MILLION": 1e6, "BILLION": 1e9}.get(str(row.get("scale") or "UNIT").upper())
+        if not rev or rev <= 0 or mult is None:
+            return None
+        return lo * mult / rev, pt * mult / rev, hi * mult / rev
+    return None
+
+
+def _blend(inp, seg_m):
+    """Revenue-weighted NTM margin over the window's fiscal segments (w0 x FY0, 1-w0 x FY1). With no segment
+    guided it equals the TTM margin exactly (status quo)."""
+    tm = inp["TTM_EBITDA"] / inp["TTM_REV"]
+    w0, r0, r1 = inp["w0"], inp["REV_FY0"], inp["REV_FY1"]
+    a, b = w0 * r0, (1.0 - w0) * r1
+    return (a * seg_m.get("FY0", tm) + b * seg_m.get("FY1", tm)) / (a + b)
+
+
+def _ev_leg(leg):
+    """Rebuild the ev_value input from a stored EV route record; None when the leg cannot carry an overlay."""
+    if not leg or leg.get("route") != "EV" or leg.get("state") != VALID:
+        return None
+    i = leg.get("inputs") or {}
+    need = ("TTM_EBITDA", "TTM_REV", "NTM_REV", "M0", "ND", "SHARES", "w0", "REV_FY0", "REV_FY1", "p0_major")
+    if any(_num(i.get(k)) is None for k in need) or not (i.get("currency") or {}).get("rate_quote_to_rep"):
+        return None
+    c = {k: _num(i.get(k)) for k in need}
+    if _num(i.get("NTM_REV_ALIGNED")) is not None:
+        c["NTM_REV_ALIGNED"] = _num(i.get("NTM_REV_ALIGNED"))
+    c["currency"] = i["currency"]
+    return c
+
+
+def guided_overlay(hv_case, rows, *, pit=None, hurdle_pct=None) -> dict:
+    """ISA-0930 B2/B3 -> {state, case, before_pct, after_pct, ...}. `rows` are issuer_freshness.gate_disclosures
+    output (verdicts re-derived by the caller at decision time). The stored case is never mutated. Never raises."""
+    import copy
+    _fi_mark("horizon_value", "guided_overlay")
+    out = {"state": None, "case": hv_case, "before_pct": (hv_case or {}).get("er_pct"), "after_pct": None,
+           "rows_admitted": 0, "rows_sensitivity_only": 0, "triggers_added": [], "segments_guided": {},
+           "method": "ISA-0930 covered-FY margin path (HV-1.4)"}
+    try:
+        if not ER12_GUIDANCE_OVERLAY:
+            return dict(out, state="DISABLED", why="ER12_GUIDANCE_OVERLAY False (HV-1.3 behaviour)")
+        if not hv_case or hv_case.get("state") not in (VALID, REVIEW):
+            return dict(out, state="NOT_APPLICABLE", why="case state %s carries no central" % (hv_case or {}).get("state"))
+        rows = [r for r in (rows or []) if isinstance(r, dict) and str(r.get("kind") or "").upper() == "GUIDANCE"]
+        adm = [r for r in rows if r.get("verdict") == "ADMITTED"]
+        sens_only = [r for r in rows if str(r.get("verdict") or "").startswith("SENSITIVITY_ONLY")]
+        out.update(rows_admitted=len(adm), rows_sensitivity_only=len(sens_only))
+        if not adm and not sens_only:
+            return dict(out, state="NO_ADMITTED_ROWS", after_pct=out["before_pct"])
+        new = copy.deepcopy(hv_case)
+        auth, cross = new.get("authoritative") or {}, new.get("cross_check") or {}
+        h = _num(new.get("hurdle_pct")) if hurdle_pct is None else float(hurdle_pct)
+        trig = new.setdefault("triggers", [])
+        # (B3) P/E guidance vs consensus - trigger only
+        fy0 = (auth.get("inputs") or {}).get("fy0_end") or auth.get("fy0_end") or (cross.get("inputs") or {}).get("fy0_end") or cross.get("fy0_end")
+        est = (pit or {}).get("eps_estimate") or {}
+        for r in adm:
+            if str(r.get("metric") or "").upper() != "EPS":
+                continue
+            seg = fy_segment(r.get("fiscal_period"), fy0)
+            e = est.get({"FY0": "0y", "FY1": "+1y"}.get(seg)) or {}
+            lo_c, hi_c = _num(e.get("low")), _num(e.get("high"))
+            lo, hi, pt = _num(r.get("low")), _num(r.get("high")), _num(r.get("point"))
+            mid = pt if pt is not None else ((lo + hi) / 2.0 if lo is not None and hi is not None else None)
+            if seg is None or mid is None or lo_c is None or hi_c is None:
+                out.setdefault("unverifiable", []).append("EPS guidance %s: consensus range or segment unavailable" % r.get("disclosure_id"))
+                continue
+            if not (lo_c <= mid <= hi_c):
+                t = "GUIDANCE_CONSENSUS_CONFLICT:%s EPS %s outside consensus %s..%s" % (seg, round(mid, 4), lo_c, hi_c)
+                trig.append(t)
+                out["triggers_added"].append(t)
+        # (B2) EV margin path
+        ev_is_auth = auth.get("route") == "EV"
+        leg = auth if ev_is_auth else cross
+        c = _ev_leg(leg)
+        mrows = [r for r in adm + sens_only if str(r.get("metric") or "").upper() in ("EBITDA_MARGIN", "EBITDA")]
+        if c is not None and mrows:
+            rev_by = {"FY0": c["REV_FY0"], "FY1": c["REV_FY1"]}
+            seg_mid, seg_lo, seg_sens = {}, {}, {}
+            for r in mrows:
+                seg = fy_segment(r.get("fiscal_period"), (leg.get("inputs") or {}).get("fy0_end"))
+                if seg is None:
+                    continue
+                m = _row_margin(dict(r, _segment=seg), rev_by)
+                if m is None:
+                    continue
+                if r.get("verdict") == "ADMITTED":
+                    seg_mid[seg], seg_lo[seg] = m[1], m[0]
+                else:
+                    seg_sens[seg] = m[1]
+            r_ = _num(leg.get("r"))
+            p0 = c["p0_major"]
+            p_sq, s0, _ = ev_value(c, r_, margin=_blend(c, {}))
+            base_er = _num(leg.get("er_pct"))
+            if p_sq is None or base_er is None or _num(leg.get("P_T")) is None or abs(p_sq - leg["P_T"]) > 1e-3 * max(1.0, abs(leg["P_T"])):
+                return dict(out, state="RECONSTRUCTION_MISMATCH",
+                            why="stored EV leg cannot be reproduced (P_T %s vs %s) - overlay refused, case unchanged"
+                                % (leg.get("P_T"), p_sq))
+
+            def er_of(seg_m):
+                pt, st, _w = ev_value(c, r_, margin=_blend(c, seg_m))
+                return None if pt is None else round(base_er + 100.0 * (pt - p_sq) / p0, 2)
+            er_g = er_of(seg_mid) if seg_mid else base_er
+            msens = []
+            if seg_mid:
+                msens.append(("guidance_low_end", er_of(seg_lo)))
+                carried = dict(seg_mid)
+                for sg in GUIDANCE_SEGMENTS:
+                    if sg not in carried:
+                        carried[sg] = seg_mid.get("FY0", seg_mid.get("FY1"))
+                msens.append(("guidance_carried_forward", er_of(carried)))
+            if seg_sens:
+                msens.append(("guidance_definition_unreconciled", er_of(dict(seg_mid, **seg_sens))))
+            out["segments_guided"] = {k: round(v, 5) for k, v in seg_mid.items()}
+            out["segments_sensitivity_only"] = {k: round(v, 5) for k, v in seg_sens.items()}
+            ref = er_g if er_g is not None else base_er
+            ms = [{"name": n, "er_pct": e, "flips_hurdle": (e is None) or ((e >= h) != (ref >= h))} for n, e in msens]
+            leg["guidance"] = {"er_pct_mechanical": base_er, "er_pct_guided": er_g, "segment_margins": out["segments_guided"],
+                               "ttm_margin": round(c["TTM_EBITDA"] / c["TTM_REV"], 5), "mandatory_sensitivities": ms}
+            if er_g is None:
+                return dict(out, state="NOT_DEFENSIBLY_QUANTIFIABLE", why="guided terminal EBITDA/equity not positive")
+            leg["er_pct"] = er_g
+            if ev_is_auth:
+                new["er_local_pct"], new["er_pct"] = er_g, gbp_return(er_g, 0.0)
+                new["passes"] = new["er_pct"] >= h
+                for m_ in ms:
+                    if m_["flips_hurdle"]:
+                        t = "MANDATORY_SENSITIVITY_FLIP:%s(%s)" % (m_["name"], m_["er_pct"])
+                        trig.append(t)
+                        out["triggers_added"].append(t)
+            # cross-route disagreement is re-derived on the overlaid numbers (both directions)
+            trig[:] = [t for t in trig if not t.startswith("CROSS_ROUTE_DISAGREEMENT:")]
+            a_er = _num(new.get("er_local_pct"))
+            if cross.get("state") == VALID and a_er is not None and _num(cross.get("er_pct")) is not None \
+                    and (cross["er_pct"] >= h) != (a_er >= h):
+                trig.append("CROSS_ROUTE_DISAGREEMENT:%s %s vs %s %s" % (auth.get("route"), a_er, cross.get("route"), cross["er_pct"]))
+        if new.get("state") in (VALID, REVIEW):
+            new["state"] = REVIEW if trig else VALID
+        new["method_version"] = HV_METHOD_VERSION
+        new["guidance_overlay"] = {k: v for k, v in out.items() if k not in ("case",)}
+        if isinstance(new.get("route_record"), dict):
+            new["route_record"]["review_state"] = new["state"]
+        return dict(out, state="APPLIED", case=new, after_pct=new.get("er_pct"))
+    except Exception as exc:                                            # noqa: BLE001
+        return dict(out, state="OVERLAY_FAILED", case=hv_case, why="%s: %s" % (type(exc).__name__, exc))
+
+
 # ── the case ────────────────────────────────────────────────────────────────────────────────
 STRESS_POLICIES = ("GATE", "INFORMATIONAL")
 STRESS_SENSITIVITIES = ("margin_lambda_0.38", "margin_reference_median", "margin_fy_high", "margin_fy_low",
                         "net_debt_fy_trend", "diluted_shares_fy_cagr")
+
+
+RERATE_ENVELOPE_ROLE = ("INFORMATIONAL (ISA-0290, Raj 07-Dec-2026 'Informational'): the declared route recomputed at "
+                        "r = 0 beside the ER_RERATE_CAP-bounded case central (before any CDE guidance overlay); recorded "
+                        "for cap-occupancy and re-rate-dependence monitoring (12-Nov reopen triggers) - never a trigger, "
+                        "never capital authority")
+
+
+def rerate_envelope(rec, auth, r, er_central, h, as_of, fx=None):
+    """ISA-0290 (P10y): two-sided zero-re-rate comparison. Never raises, never mutates the case."""
+    try:
+        import scoring_config as _cfg
+        cap = float(getattr(_cfg, "ER_RERATE_CAP"))
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "UNMEASURED", "why": "ER_RERATE_CAP unreadable: %s" % exc, "role": RERATE_ENVELOPE_ROLE}
+    out = {"role": RERATE_ENVELOPE_ROLE, "r": r, "cap": cap,
+           "at_cap": bool(r is not None and abs(abs(r) - cap) < 1e-9),
+           "er_central_pct": er_central, "hurdle_pct": h}
+    try:
+        if r is None or er_central is None or h is None:
+            return dict(out, state="UNMEASURED", why="re-rate, central or hurdle absent")
+        if auth.get("route") == "PE":
+            z = pe_route(rec, 0.0, as_of, fx=fx)
+        elif auth.get("route") == "EV":
+            z = ev_route(rec, 0.0, as_of, hurdle_pct=h, fx=fx)
+        else:
+            return dict(out, state="UNMEASURED", why="no declared route %r" % auth.get("route"))
+        if z.get("state") != VALID:
+            return dict(out, state="UNMEASURED", why="r=0 route %s: %s" % (z.get("state"), z.get("why")))
+        e0 = gbp_return(z["er_pct"], 0.0)
+        return dict(out, state="MEASURED", er_zero_rerate_pct=e0,
+                    rerate_contribution_pp=round(float(er_central) - float(e0), 2),
+                    passes_only_with_rerate=bool(er_central >= h and e0 < h),
+                    fails_only_because_negative_rerate=bool(er_central < h and e0 >= h))
+    except Exception as exc:                                            # noqa: BLE001
+        return dict(out, state="UNMEASURED", why="%s: %s" % (type(exc).__name__, exc))
 
 
 def case(rec, *, as_of, hurdle_pct=None, event_state=None, max_age_days=None, fx=None, fx_vol=None,
@@ -676,6 +952,14 @@ def case(rec, *, as_of, hurdle_pct=None, event_state=None, max_age_days=None, fx
         if auth["state"] != VALID:
             out.update(state=auth["state"], why=auth.get("why"))
             return _finish(out)
+        if VINTAGE_GATE:                                                  # ISA-0930 B1 (restrict-only)
+            _evl = auth if auth.get("route") == "EV" else (cross if cross.get("route") == "EV" else None)
+            if _evl is not None and _evl.get("state") == VALID:
+                _vs = vintage_state(rec, as_of, ttm_end=((_evl.get("inputs") or {}).get("ttm") or {}).get("end"))
+                out["vintage"] = _vs
+                if _vs["state"] == VINTAGE_STALE and _evl is auth:
+                    out.update(state=STALE, why="ER12_VINTAGE_STALE: " + _vs["why"])
+                    return _finish(out)
         er_local = auth["er_pct"]
         er = gbp_return(er_local, 0.0)               # central: spot-flat FX (R_FX = 0)
         cb = auth.get("currency") or auth["inputs"].get("currency") or {}
@@ -685,6 +969,8 @@ def case(rec, *, as_of, hurdle_pct=None, event_state=None, max_age_days=None, fx
                    fx_basis="SPOT_FLAT central; 1 + R_GBP = (1 + R_local)(1 + R_FX->GBP)")
         qmaj = cb.get("quote_major")
         out["fx_sensitivity"] = fx_sensitivity(er_local, h, qmaj, fx_vol)
+        # ⚑ ISA-0290 (P10y): recorded beside the central, BEFORE the triggers are formed - it never adds one
+        out["rerate_envelope"] = rerate_envelope(rec, auth, r, er, h, as_of, fx)
         trig = out["triggers"]
         for s_ in auth.get("sensitivities") or []:
             if s_["flips_hurdle"]:
@@ -700,6 +986,8 @@ def case(rec, *, as_of, hurdle_pct=None, event_state=None, max_age_days=None, fx
                         % (auth["route"], er_local, cross["route"], cross["er_pct"]))
         if auth.get("dividend_lower_bound") and er < h:
             trig.append("DIVIDEND_ABSENT_LOWER_BOUND_FAILS")
+        if (out.get("vintage") or {}).get("state") == VINTAGE_STALE:     # ISA-0930 B1: stale EV cross-check
+            trig.append("VINTAGE_STALE_CROSS_CHECK:%s" % (out["vintage"].get("newer_reports") or [""])[-1])
         out["state"] = REVIEW if trig else VALID
         return _finish(out)
     except Exception as exc:                                            # noqa: BLE001
@@ -944,8 +1232,24 @@ def shadow_month(month_label, *, root=None, as_of=None, hurdle_pct=None, records
             fxb = fx_from_ecb(_art, records, as_of, source=os.path.basename(_fp))
         else:
             fxb = fx_bundle
-        cases = [case(r, as_of=as_of, hurdle_pct=hurdle_pct, fx=fxb.get("fx"), fx_vol=fxb.get("fx_vol"),
-                      stress_policy=stress_policy) for r in records]
+        # ⚑ ISA-1068 (P10ah R18): the capture-only A2_NEAR_MISS names (fetched by fetch_watchlist_metrics AFTER the
+        #   decision population, population_kind A2_NEAR_MISS) get their cases under `a2_near_miss_cases` - NEVER in
+        #   `cases`, which every capital consumer reads (the engine's universe, 8t). One partition, at the producer.
+        _main_recs = [r for r in records if r.get("population_kind") != A2_NEAR_MISS_KIND]
+        _have = {r.get("ticker") for r in _main_recs}
+        _a2_recs = [r for r in records if r.get("population_kind") == A2_NEAR_MISS_KIND and r.get("ticker") not in _have]
+        records = _main_recs
+
+        def _mk(r):
+            c = case(r, as_of=as_of, hurdle_pct=hurdle_pct, fx=fxb.get("fx"), fx_vol=fxb.get("fx_vol"),
+                     stress_policy=stress_policy)
+            if r.get("population_kind") == A2_NEAR_MISS_KIND:
+                # only the A2 case carries the kind: a decision case's dict is hashed into the engine's
+                # security_input_hash (amendment base) and must stay byte-identical (parity)
+                c["population_kind"] = A2_NEAR_MISS_KIND
+            return c
+        cases = [_mk(r) for r in records]
+        a2_cases = [_mk(r) for r in _a2_recs]
         cmp_ = compare(cases)
         _srcs = {}
         for _k in cases:
@@ -959,13 +1263,127 @@ def shadow_month(month_label, *, root=None, as_of=None, hurdle_pct=None, records
                          "authority_role": HV_AUTHORITY_ROLE,
                          "fx_inputs": fxb, "stress_policy": stress_policy, "provider_ttm": ttm_note,
                          "produced_at": datetime.datetime.now().isoformat(timespec="seconds")},
-               "comparison": cmp_, "cases": cases}
+               "comparison": cmp_, "cases": cases,
+               "a2_near_miss_cases": a2_cases}
+        doc["_meta"]["a2_near_miss"] = {"population_kind": A2_NEAR_MISS_KIND, "n_cases": len(a2_cases),
+                                        "by_state": compare(a2_cases)["by_state"] if a2_cases else {},
+                                        "role": "CAPTURE_ONLY - evidence for the ISA-0744 A2 monitor; excluded from every "
+                                                "capital consumer (ISA-1068)"}
         if write:
             with open(os.path.join(root, "horizon_value_%s.json" % month_label), "w", encoding="utf-8") as fh:
                 json.dump(doc, fh, indent=1, default=str)
         return {"state": "OK", "mode": "SHADOW", "n_cases": len(cases), "by_state": cmp_["by_state"],
+                "n_a2_near_miss_cases": len(a2_cases),
                 "hurdle_flips": len(cmp_["hurdle_flips"]), "delta_pp": cmp_["delta_pp"],
                 "review_triggers": cmp_["review_triggers"], "method_id": doc["_meta"]["method_id"]}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
+
+
+A2_NEAR_MISS_BAND_PP = 5.0      # Raj 09-Dec-2026 (ISA-0744 option A): A2 near-miss = additive E[r] within 5pp below the floor
+A2_SCREEN_WINDOW_DAYS = 35      # one monthly cycle of weekly screens (5 weeks) ending at the pre-run as_of
+# ISA-1068 (Raj 10-Dec-2026 'Build before 2-Jan'): the capture-only widening. NOT capital-gating: it bounds how many
+# near-miss names the fetch stage PIT-captures (closest to the floor first) and when it may start, so the decision
+# population's fetch keeps its runtime envelope (stage ceiling 170 s; Dec decision population 78 names ~29 s).
+A2_NEAR_MISS_KIND = "A2_NEAR_MISS"   # population_kind on the PIT record and the case; capital consumers exclude it
+A2_NEAR_MISS_FETCH_BUDGET = 80       # names per month (Dec 2026: 164 eligible in band -> the 80 closest to the floor)
+A2_NEAR_MISS_START_BY_S = 100.0      # start the near-miss batch only if the decision fetch finished within this
+A2_NEAR_MISS_TIME_BUDGET_S = 45.0    # hard deadline for the near-miss batch (unfinished names -> TIME_BUDGET)
+A2_NEAR_MISS_WORKERS = 6             # P10ah R19: half the decision fetch's 12 - R18 SHADOW lost 23 of 80 to Yahoo 429
+A2_NEAR_MISS_RETRY_PAUSE_S = 4.0     # one in-deadline retry of the rate-limited names after this pause
+
+
+def a2_near_miss_population(screen_dir, as_of, exclude=(), *, floor_pct=None, band_pp=None, window_days=None,
+                            budget=None) -> dict:
+    """ISA-1068: the month's A2_NEAR_MISS fetch population - the cycle's CANDIDATE_RANKABLE screen names with additive
+    E[r] in [floor - band, floor) (the monitor's own selector, _screen_near_misses), minus names already in the decision
+    population (`exclude`), closest to the floor first, cut at the budget. Pure; never raises; moves no capital."""
+    try:
+        floor = float(floor_pct) if floor_pct is not None else _hurdle(None)
+        band = A2_NEAR_MISS_BAND_PP if band_pp is None else float(band_pp)
+        win = A2_SCREEN_WINDOW_DAYS if window_days is None else int(window_days)
+        cap = A2_NEAR_MISS_FETCH_BUDGET if budget is None else int(budget)
+        nm, frames = _screen_near_misses(screen_dir, as_of, floor, band, win)
+        ex = set(exclude or ())
+        elig = [x for x in nm if x["ticker"] not in ex]
+        return {"state": "OK", "population_kind": A2_NEAR_MISS_KIND, "floor_pct": floor, "band_pp": band,
+                "window_days": win, "frames": frames, "n_in_band": len(nm), "n_in_decision_population": len(nm) - len(elig),
+                "n_eligible": len(elig), "budget": cap, "names": [x["ticker"] for x in elig[:cap]],
+                "over_budget": [x["ticker"] for x in elig[cap:]],
+                "rule": "closest to the floor first; decision-population names excluded; capture only (ISA-1068)"}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FAILED", "why": "%s: %s" % (type(exc).__name__, exc), "names": []}
+
+
+def _screen_near_misses(screen_dir, as_of, floor, band, window_days):
+    """Latest row per ticker across the cycle's weekly screen frames that the screen ranked (CANDIDATE_RANKABLE) with
+    additive E[r] in [floor - band, floor): names A2 excludes before any horizon-value case exists."""
+    import csv as _csv
+    import glob as _gl
+    d1 = _date(as_of)
+    d0 = d1 - datetime.timedelta(days=window_days)
+    rows, frames = {}, []
+    for p in sorted(_gl.glob(os.path.join(screen_dir, "*_full_data.csv"))):
+        dt = _date(os.path.basename(p)[:10])
+        if dt is None or not (d0 < dt <= d1):
+            continue
+        frames.append(os.path.basename(p))
+        try:
+            for r in _csv.DictReader(open(p, encoding="utf-8")):
+                er = _num(r.get("expected_return_12_24m"))
+                t = r.get("ticker")
+                if t and er is not None and r.get("final_status") == "CANDIDATE_RANKABLE" and floor - band <= er < floor:
+                    rows[t] = {"ticker": t, "additive_er_pct": round(er, 2), "screen": os.path.basename(p)[:-14],
+                               "er_state": r.get("er_state")}
+                elif t in rows and er is not None and not (floor - band <= er < floor):
+                    rows.pop(t, None)                   # a later sighting outside the band supersedes (latest wins)
+        except Exception:                                               # noqa: BLE001
+            continue
+    return sorted(rows.values(), key=lambda x: -x["additive_er_pct"]), frames
+
+
+def a2_false_negative_monitor(hv_doc, *, screen_dir=None, as_of=None, floor_pct=None,
+                              band_pp=A2_NEAR_MISS_BAND_PP, window_days=A2_SCREEN_WINDOW_DAYS) -> dict:
+    """ISA-0744 (Raj 09-Dec-2026): ER12 authorises; the additive E[r] stays the T1 A2 screen pre-filter. Each month count
+    the names A2 EXCLUDES that ER12 would pass (additive < floor <= ER12 on the same PIT record), VALID_MECHANICAL
+    flagged - the evidence on which A2 is changed (ONLY if VALID_MECHANICAL names are being excluded). Also states the
+    UNMEASURED A2 near-misses of the cycle's screens (within band_pp below the floor, no horizon-value case), so the
+    blind spot is counted every month, never implied away. Pure; never raises; moves no capital."""
+    try:
+        floor = float(floor_pct) if floor_pct is not None else _hurdle(None)
+        if not isinstance(hv_doc, dict) or not isinstance(hv_doc.get("cases"), list):
+            return {"state": "NO_INPUT", "why": "no horizon-value cases this month - the monitor cannot measure",
+                    "floor_pct": floor}
+        a2c = [c for c in (hv_doc.get("a2_near_miss_cases") or []) if isinstance(c, dict)]      # ISA-1068
+        cases = list(hv_doc["cases"]) + a2c
+        fn = [{"ticker": c.get("ticker"), "additive_er_pct": c.get("additive_er_pct"), "er12_pct": c.get("er_pct"),
+               "state": c.get("state"), "valid_mechanical": c.get("state") == VALID,
+               "population_kind": c.get("population_kind")}
+              for c in cases if c.get("er_pct") is not None and c.get("additive_er_pct") is not None
+              and c["additive_er_pct"] < floor <= c["er_pct"]]
+        vm = [x for x in fn if x["valid_mechanical"]]
+        out = {"state": "OK", "floor_pct": floor, "near_miss_band_pp": band_pp, "as_of": as_of,
+               "n_hv_cases": len(cases), "n_a2_near_miss_cases": len(a2c), "n_jointly_quantified": sum(1 for c in cases if c.get("er_pct") is not None
+                                                                    and c.get("additive_er_pct") is not None),
+               "additive_fail_er12_pass": fn, "n_additive_fail_er12_pass": len(fn),
+               "valid_mechanical_excluded": [x["ticker"] for x in vm], "n_valid_mechanical_excluded": len(vm),
+               "verdict": "VALID_MECHANICAL_EXCLUDED" if vm else "NO_VALID_EXCLUSION",
+               "rule": "A2 changes ONLY on evidence: VALID_MECHANICAL names excluded by the additive floor (Raj 09-Dec-2026)"}
+        if screen_dir and as_of:
+            nm, frames = _screen_near_misses(screen_dir, as_of, floor, band_pp, window_days)
+            have = {c.get("ticker") for c in cases}
+            un = [x for x in nm if x["ticker"] not in have]
+            _dec = {c.get("ticker") for c in hv_doc["cases"]}
+            _resid = max(0, sum(1 for x in nm if x["ticker"] not in _dec) - A2_NEAR_MISS_FETCH_BUDGET)
+            out["screen_near_misses"] = {"window_days": window_days, "frames": frames, "n": len(nm),
+                                         "n_with_hv_case": len(nm) - len(un), "n_unmeasured": len(un),
+                                         "unmeasured": [x["ticker"] for x in un],
+                                         # ISA-1068: coverage measured/total; the budget residual is the DECLARED part
+                                         "coverage": "%d/%d" % (len(nm) - len(un), len(nm)),
+                                         "fetch_budget": A2_NEAR_MISS_FETCH_BUDGET,
+                                         "budget_residual": _resid,
+                                         "unmeasured_beyond_budget": max(0, len(un) - _resid)}
+        return out
     except Exception as exc:                                            # noqa: BLE001
         return {"state": "FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
 
@@ -1275,6 +1693,104 @@ def _selftest(verbose: bool = True) -> int:
                              as_of="2026-09-24")
     ok("ISA-0985: the PIT ratio is point-in-time (a period after as_of is never used)",
        _pr and abs(_pr["ratio"] - 1.04) < 1e-9 and _pr["period_end"] == "2026-06-30", _pr)
+    # ── ISA-0930 (HV-1.4) ───────────────────────────────────────────────────────────────────
+    import copy as _cp930
+    _evc = C(_fx(scored=evd))
+    _ev0 = _cp930.deepcopy(_evc)
+    _vs = vintage_state(_fx(report_dates=["2026-10-28"]), "2026-11-15", ttm_end="2026-06-30")
+    ok("ISA-0930 MUST-FIRE (B1): a report dated after the TTM's following quarter (<= as_of) -> STALE_TRAILING",
+       _vs["state"] == VINTAGE_STALE and _vs["newer_reports"] == ["2026-10-28"], _vs)
+    ok("ISA-0930 NEGATIVE CONTROL (B1): a report inside the TTM's following quarter -> CURRENT",
+       vintage_state(_fx(report_dates=["2026-08-10"]), "2026-11-15", ttm_end="2026-06-30")["state"] == VINTAGE_CURRENT)
+    ok("ISA-0930 NEGATIVE CONTROL (B1): no captured report dates -> UNKNOWN (recorded), and the case is unchanged",
+       vintage_state(_fx(), A)["state"] == VINTAGE_UNKNOWN and _evc["state"] == VALID
+       and (_evc.get("vintage") or {}).get("state") == VINTAGE_UNKNOWN, _evc.get("vintage"))
+    _inf = lambda d: dict(_fx()["info"], mostRecentQuarter=(datetime.datetime.fromisoformat(d) - datetime.datetime(1970, 1, 1)).total_seconds())
+    _vm = vintage_state(_fx(info=_inf("2026-09-30")), "2026-10-31", ttm_end="2026-06-30")
+    ok("ISA-0930 MUST-FIRE (B1): provider's latest reported quarter (30-Sep) later than the TTM end (30-Jun) -> STALE_TRAILING "
+       "(the Nov-2026 FTI/JCI/REGN/PRY.MI/IDR.MC pattern)", _vm["state"] == VINTAGE_STALE, _vm)
+    ok("ISA-0930 NEGATIVE CONTROL (B1): latest reported quarter == TTM end (52/53-week tolerance) -> CURRENT",
+       vintage_state(_fx(info=_inf("2026-07-02")), "2026-10-31", ttm_end="2026-06-30")["state"] == VINTAGE_CURRENT)
+    _oldq = {d: {"EBITDA": 50.0, "Total Revenue": 250.0, "Diluted Average Shares": 10.0}
+             for d in ("2026-03-31", "2025-12-31", "2025-09-30", "2025-06-30")}
+    _st = C(_fx(scored=evd, income_stmt_quarterly=_oldq, report_dates=["2026-07-25"]))
+    _ct = C(_fx(scored=evd, income_stmt_quarterly=_oldq))
+    ok("ISA-0930 MUST-FIRE (B1): EV-authoritative case on a superseded trailing vintage -> STALE (ER12_VINTAGE_STALE), no central",
+       _st["state"] == STALE and "ER12_VINTAGE_STALE" in (_st.get("why") or "") and _st.get("er_pct") is None
+       and _ct["state"] != STALE, (_st.get("state"), _st.get("why"), _ct.get("state")))
+    _g = [{"disclosure_id": "D1", "kind": "GUIDANCE", "metric": "EBITDA_MARGIN", "fiscal_period": "FY2026",
+           "low": 22.0, "high": 26.0, "unit": "PCT", "verdict": "ADMITTED"}]
+    _ov = guided_overlay(_evc, _g, hurdle_pct=H)
+    _i = _evc["authoritative"]["inputs"]
+    _a, _b = _i["w0"] * _i["REV_FY0"], (1 - _i["w0"]) * _i["REV_FY1"]
+    _dm = (_a * 0.24 + _b * 0.20) / (_a + _b) - 0.20
+    _exp = _evc["er_pct"] + 100.0 * _i["NTM_REV_ALIGNED"] * _dm * _i["M0"] / _i["SHARES"] / _i["p0_major"]
+    ok("ISA-0930 MUST-FIRE (B2): admitted FY0 midpoint 24% vs TTM 20% raises the EV central by the closed-form amount",
+       _ov["state"] == "APPLIED" and abs(_ov["after_pct"] - _exp) < 0.011 and _ov["after_pct"] > _ov["before_pct"],
+       (_ov.get("state"), _ov.get("after_pct"), _exp, _ov.get("why")))
+    ok("ISA-0930: the stored mechanical case is never mutated (ISA-0722); the overlay case records both figures",
+       json.dumps(_evc, sort_keys=True, default=str) == json.dumps(_ev0, sort_keys=True, default=str)
+       and _ov["case"]["authoritative"]["guidance"]["er_pct_mechanical"] == _evc["er_pct"]
+       and _ov["case"]["method_version"] == HV_METHOD_VERSION)
+    _lo = [m["er_pct"] for m in _ov["case"]["authoritative"]["guidance"]["mandatory_sensitivities"] if m["name"] == "guidance_low_end"][0]
+    _ovf = guided_overlay(_evc, _g, hurdle_pct=(_lo + _ov["after_pct"]) / 2.0)
+    ok("ISA-0930 MUST-FIRE (B2): the guidance low end crossing the hurdle -> MANDATORY_SENSITIVITY_FLIP -> REVIEW_REQUIRED",
+       _ovf["case"]["state"] == REVIEW and any(t.startswith("MANDATORY_SENSITIVITY_FLIP:guidance_low_end") for t in _ovf["case"]["triggers"]),
+       _ovf["case"].get("triggers"))
+    _ov2 = guided_overlay(_evc, [dict(_g[0], fiscal_period="FY2028")], hurdle_pct=H)
+    ok("ISA-0930 NEGATIVE CONTROL (B2): guidance for an uncovered FY (FY2+) never moves the central",
+       _ov2["after_pct"] == _evc["er_pct"] and _ov2["segments_guided"] == {}, (_ov2.get("after_pct"), _ov2.get("segments_guided")))
+    _ov3 = guided_overlay(_evc, [], hurdle_pct=H)
+    ok("ISA-0930 NEGATIVE CONTROL (B2): no disclosures -> NO_ADMITTED_ROWS, the same case object",
+       _ov3["state"] == "NO_ADMITTED_ROWS" and _ov3["case"] is _evc)
+    _ov4 = guided_overlay(_evc, [dict(_g[0], verdict="INADMISSIBLE:G1_QUOTE")], hurdle_pct=H)
+    ok("ISA-0930 NEGATIVE CONTROL: an INADMISSIBLE row never reaches the central", _ov4["case"] is _evc)
+    _ov5 = guided_overlay(_evc, [dict(_g[0], verdict="SENSITIVITY_ONLY:DEFINITION_CONFLICT")], hurdle_pct=H)
+    ok("ISA-0930 (G5): an unreconciled definition enters only as a mandatory sensitivity - central unchanged",
+       _ov5["after_pct"] == _evc["er_pct"] and any(m["name"] == "guidance_definition_unreconciled"
+       for m in _ov5["case"]["authoritative"]["guidance"]["mandatory_sensitivities"]))
+    _tam = _cp930.deepcopy(_evc)
+    _tam["authoritative"]["P_T"] = _tam["authoritative"]["P_T"] * 1.5
+    ok("ISA-0930 MUST-FIRE: a stored EV leg that cannot be reproduced -> RECONSTRUCTION_MISMATCH, overlay refused",
+       guided_overlay(_tam, _g, hurdle_pct=H)["state"] == "RECONSTRUCTION_MISMATCH")
+    _pe = C(_fx())
+    _pit = {"eps_estimate": {"0y": {"avg": 5.0, "low": 4.8, "high": 5.2}}}
+    _eg = {"disclosure_id": "E1", "kind": "GUIDANCE", "metric": "EPS", "fiscal_period": "FY2026", "point": 6.0, "verdict": "ADMITTED"}
+    _ov6 = guided_overlay(_pe, [_eg], pit=_pit, hurdle_pct=H)
+    ok("ISA-0930 MUST-FIRE (B3): guided EPS outside the consensus low..high -> GUIDANCE_CONSENSUS_CONFLICT (REVIEW); EPS not replaced",
+       _ov6["case"]["state"] == REVIEW and any(t.startswith("GUIDANCE_CONSENSUS_CONFLICT") for t in _ov6["case"]["triggers"])
+       and _ov6["after_pct"] == _pe["er_pct"], (_ov6["case"].get("triggers"), _ov6.get("after_pct")))
+    _ov7 = guided_overlay(_pe, [dict(_eg, point=5.0)], pit=_pit, hurdle_pct=H)
+    ok("ISA-0930 NEGATIVE CONTROL (B3): guided EPS inside the consensus range -> no trigger",
+       not any(t.startswith("GUIDANCE_CONSENSUS_CONFLICT") for t in _ov7["case"].get("triggers") or []))
+    _nd = guided_overlay(_evc, [{"disclosure_id": "N1", "kind": "GUIDANCE", "metric": "NET_DEBT", "fiscal_period": "FY2026",
+                                 "point": 999.0, "verdict": "ADMITTED"}], hurdle_pct=H)
+    ok("ISA-0930 B6: EV net debt is info totalDebt - totalCash (the M0 basis); a NET_DEBT disclosure never replaces it",
+       _i["ND"] == 100.0 and _nd["after_pct"] == _evc["er_pct"])
+    global ER12_GUIDANCE_OVERLAY
+    _sv930 = ER12_GUIDANCE_OVERLAY
+    ER12_GUIDANCE_OVERLAY = False
+    try:
+        ok("ISA-0930 NEGATIVE CONTROL (R4.13): ER12_GUIDANCE_OVERLAY False -> DISABLED, HV-1.3 case untouched",
+           guided_overlay(_evc, _g, hurdle_pct=H)["state"] == "DISABLED")
+    finally:
+        ER12_GUIDANCE_OVERLAY = _sv930
+    # ── ISA-0290 (P10y, Raj 07-Dec-2026 'Informational'): the zero-re-rate envelope ──
+    _env0 = base.get("rerate_envelope") or {}
+    ok("ISA-0290 POSITIVE: r = 0 -> envelope MEASURED, zero contribution, no flag",
+       _env0.get("state") == "MEASURED" and _env0.get("rerate_contribution_pp") == 0.0
+       and not _env0.get("passes_only_with_rerate") and not _env0.get("fails_only_because_negative_rerate"), _env0)
+    _up = case(_fx(scored=dict(_fx()["scored"], er_rerate=10.0)), as_of=A, hurdle_pct=30.0)
+    _eu = _up.get("rerate_envelope") or {}
+    ok("ISA-0290 MUST-FIRE: +10% (at cap) clears 30% only with the re-rate -> passes_only_with_rerate, r=0 central 22.0",
+       _up["er_pct"] == 34.0 and _eu.get("at_cap") is True and _eu.get("er_zero_rerate_pct") == 22.0
+       and _eu.get("passes_only_with_rerate") is True, _eu)
+    ok("ISA-0290 NEGATIVE CONTROL: the envelope never adds a trigger or changes the state (INFORMATIONAL)",
+       _up["state"] == VALID and not any("RERATE" in t.upper() for t in _up["triggers"]), _up["triggers"])
+    _dn = C(_fx(scored=dict(_fx()["scored"], er_rerate=-10.0)))
+    _ed = _dn.get("rerate_envelope") or {}
+    ok("ISA-0290 MUST-FIRE (two-sided): -10% fails 15.7% only because of the negative re-rate",
+       _dn["er_pct"] == 10.0 and _ed.get("fails_only_because_negative_rerate") is True and _dn["state"] == VALID, _ed)
     cmp_ = compare([base, dis, ev])
     ok("F18 golden comparison is LABELLED METHOD_CHANGED and names its repaired-additive comparator",
        "METHOD_CHANGED" in cmp_["label"] and "0745" in cmp_["comparator"] and cmp_["n"] == 3)
@@ -1297,6 +1813,77 @@ def _selftest(verbose: bool = True) -> int:
         ok("POSITIVE: shadow_month over one record -> OK with one VALID case", r1["state"] == "OK" and r1["by_state"] == {VALID: 1}, r1)
     finally:
         _pol.V2_FLAGS["horizon_value_shadow"] = sv if sv is not None else True
+    # ── ISA-0744 (P10ag R17): the A2 false-negative monitor ─────────────────────────────────────────────────────
+    import tempfile as _tf744
+    _cs744 = [{"ticker": "AAA", "additive_er_pct": 14.9, "er_pct": 16.2, "state": REVIEW},
+              {"ticker": "BBB", "additive_er_pct": 12.0, "er_pct": 18.0, "state": VALID},
+              {"ticker": "CCC", "additive_er_pct": 20.0, "er_pct": 10.0, "state": VALID},
+              {"ticker": "DDD", "additive_er_pct": 10.0, "er_pct": None, "state": "MISSING_REQUIRED_INPUT"}]
+    _m744 = a2_false_negative_monitor({"cases": _cs744}, floor_pct=15.7)
+    ok("ISA-0744 MUST-FIRE: a VALID_MECHANICAL name the additive floor excludes and ER12 passes is counted and flagged",
+       _m744["n_additive_fail_er12_pass"] == 2 and _m744["valid_mechanical_excluded"] == ["BBB"]
+       and _m744["verdict"] == "VALID_MECHANICAL_EXCLUDED", _m744)
+    _n744 = a2_false_negative_monitor({"cases": [c for c in _cs744 if c["ticker"] != "BBB"]}, floor_pct=15.7)
+    ok("ISA-0744 NEGATIVE CONTROL: only a REVIEW_REQUIRED exclusion -> counted, NO_VALID_EXCLUSION (A2 stays)",
+       _n744["n_additive_fail_er12_pass"] == 1 and _n744["verdict"] == "NO_VALID_EXCLUSION", _n744)
+    ok("ISA-0744 NEGATIVE CONTROL: an additive PASS that ER12 fails is not an A2 false negative",
+       "CCC" not in [x["ticker"] for x in _m744["additive_fail_er12_pass"]])
+    ok("ISA-0744: no horizon-value cases -> NO_INPUT, never a clean zero",
+       a2_false_negative_monitor(None, floor_pct=15.7)["state"] == "NO_INPUT")
+    _sd744 = _tf744.mkdtemp(prefix="hv744_")
+    open(os.path.join(_sd744, "2026-11-27_NASDAQ_full_data.csv"), "w").write(
+        "ticker,expected_return_12_24m,final_status,er_state\nAAA,14.9,CANDIDATE_RANKABLE,VALID_MECHANICAL\n"
+        "EEE,12.1,CANDIDATE_RANKABLE,VALID_MECHANICAL\nFFF,10.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\n"
+        "GGG,13.0,MANDATORY_MINIMUM_FAIL,VALID_MECHANICAL\nHHH,14.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\n")
+    open(os.path.join(_sd744, "2026-12-04_SP500_full_data.csv"), "w").write(
+        "ticker,expected_return_12_24m,final_status,er_state\nHHH,19.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\n")
+    open(os.path.join(_sd744, "2026-10-01_SP500_full_data.csv"), "w").write(
+        "ticker,expected_return_12_24m,final_status,er_state\nOLD,15.0,CANDIDATE_RANKABLE,VALID_MECHANICAL\n")
+    _s744 = a2_false_negative_monitor({"cases": _cs744}, floor_pct=15.7, screen_dir=_sd744, as_of="2026-12-05")
+    _snm = _s744.get("screen_near_misses") or {}
+    ok("ISA-0744 MUST-FIRE: the cycle's screen A2 near-misses without a horizon-value case are counted and named",
+       _snm.get("n") == 2 and _snm.get("n_with_hv_case") == 1 and _snm.get("unmeasured") == ["EEE"], _snm)
+    ok("ISA-0744 NEGATIVE CONTROL: out-of-band, not-rankable, superseded (latest wins) and out-of-window rows are excluded",
+       not ({"FFF", "GGG", "HHH", "OLD"} & set(_snm.get("unmeasured") or [])), _snm)
+    # ── ISA-1068 (P10ah R18): the capture-only A2_NEAR_MISS population ───────────────────────────────────────
+    _pp68 = a2_near_miss_population(_sd744, "2026-12-05", exclude={"AAA"}, floor_pct=15.7, budget=1)
+    ok("ISA-1068 MUST-FIRE: the near-miss fetch population excludes the decision population and is cut at the budget, "
+       "closest to the floor first", _pp68["state"] == "OK" and _pp68["names"] == ["EEE"] and _pp68["n_in_band"] == 2
+       and _pp68["n_in_decision_population"] == 1 and _pp68["over_budget"] == [], _pp68)
+    ok("ISA-1068 NEGATIVE CONTROL: an unreadable screen dir is a typed empty population, never a raise",
+       a2_near_miss_population(os.path.join(_sd744, "absent"), "2026-12-05", floor_pct=15.7)["names"] == [])
+    try:
+        sv = _pol.V2_FLAGS.get("horizon_value_shadow")
+        _pol.V2_FLAGS["horizon_value_shadow"] = True
+        _ra = _fx(ticker="NMA", population_kind=A2_NEAR_MISS_KIND)
+        _rb = _fx(ticker="DUP", population_kind=A2_NEAR_MISS_KIND)
+        _rm = _fx(ticker="DUP", population_kind="watchlist")
+        _d68 = os.path.join(_sd744, "hv68")
+        os.makedirs(_d68, exist_ok=True)
+        _s68 = shadow_month("x_2026", root=_d68, records=[_fx(population_kind="stock_sleeve"), _rm, _ra, _rb],
+                            write=True, as_of=A, hurdle_pct=H, fx_bundle={"fx": {}, "fx_vol": {}})
+        _doc68 = json.load(open(os.path.join(_d68, "horizon_value_x_2026.json"), encoding="utf-8"))
+        _main68 = [c.get("ticker") for c in _doc68.get("cases") or []]
+        _a268 = [c.get("ticker") for c in _doc68.get("a2_near_miss_cases") or []]
+        ok("ISA-1068 MUST-FIRE: an A2_NEAR_MISS record's case is NEVER in `cases` (the capital consumers' key) - it is "
+           "under a2_near_miss_cases", "NMA" not in _main68 and _a268 == ["NMA"] and _s68.get("n_a2_near_miss_cases") == 1,
+           (_main68, _a268))
+        ok("ISA-1068 NEGATIVE CONTROL: decision-population records stay in `cases`; a name in both is decision-population",
+           sorted(_main68) == ["DUP", "FX"] and all(c.get("population_kind") != A2_NEAR_MISS_KIND for c in _doc68["cases"]),
+           _main68)
+        _m68 = a2_false_negative_monitor(_doc68, floor_pct=15.7)
+        ok("ISA-1068: the monitor counts the A2_NEAR_MISS cases it measured", _m68.get("n_a2_near_miss_cases") == 1
+           and _m68.get("n_hv_cases") == 3, _m68)
+    finally:
+        _pol.V2_FLAGS["horizon_value_shadow"] = sv if sv is not None else True
+    _cov = a2_false_negative_monitor({"cases": _cs744, "a2_near_miss_cases": [{"ticker": "EEE", "additive_er_pct": 12.1,
+                                      "er_pct": 16.0, "state": VALID, "population_kind": A2_NEAR_MISS_KIND}]},
+                                     floor_pct=15.7, screen_dir=_sd744, as_of="2026-12-05")
+    _cs68 = _cov.get("screen_near_misses") or {}
+    ok("ISA-1068 MUST-FIRE: a measured near-miss leaves the unmeasured list and coverage reads measured/total; an "
+       "additive-fail/ER12-pass near-miss is counted with its population kind",
+       _cs68.get("coverage") == "2/2" and _cs68.get("n_unmeasured") == 0 and any(
+           x["ticker"] == "EEE" and x["population_kind"] == A2_NEAR_MISS_KIND for x in _cov["additive_fail_er12_pass"]), _cov)
     print("horizon_value selftest: %d FAIL(s)" % len(fails))
     return 1 if fails else 0
 

@@ -133,19 +133,12 @@ def _normalise_weights(w: dict) -> dict:
 
 
 def load_weights(calibration_state_path: str = None) -> dict:
-    """Live-calibrated weights from vci_calibration_state.json if present & gate-passed, else the
-    config prior VCI_SOURCE_WEIGHTS, else the module default. Always cap-normalised."""
+    """ISA-0300 (P10y R9, 07-Dec-2026; 12-Nov form row 'no auto-update, exact vector explicit'): the declared config
+    prior VCI_SOURCE_WEIGHTS (5-term), else the module default - ALWAYS, cap-normalised. vci_calibration_state.json is
+    reported read-only by the pre-run and is NEVER adopted here: its 4-term vector is not fitted (vci_learning copies
+    its DEFAULT_WEIGHTS) and auto-adopting it once 12 events resolved would silently revert the v2 E8 vector. A new
+    vector is a declaration change (R12.3), never a gate flip. `calibration_state_path` is accepted and ignored."""
     base = dict(getattr(cfg, "VCI_SOURCE_WEIGHTS", _DEFAULT_WEIGHTS))
-    path = calibration_state_path or getattr(cfg, "VCI_CALIBRATION_STATE_PATH", None)
-    if path and os.path.exists(path):
-        try:
-            with open(path) as fh:
-                st = json.load(fh)
-            if st.get("weights") and st.get("calibration_gate_passed"):
-                base = st["weights"]
-        except Exception:
-            pass
-    # ensure every component key exists (a calibrated 4-term state must not drop revisions)
     for k, v in _DEFAULT_WEIGHTS.items():
         base.setdefault(k, v)
     return _normalise_weights(base)
@@ -249,6 +242,15 @@ def _selftest(verbose: bool = True) -> int:
     w = load_weights()
     print(f"weights: {w}  sum={round(sum(w.values()),4)}")
     assert abs(sum(w.values()) - 1.0) < 1e-6 and set(w) >= set(_DEFAULT_WEIGHTS)
+    # ISA-0300 (P10y R9) NEGATIVE CONTROL: a gate-passed calibration state is NEVER adopted
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        _cp = os.path.join(_td, "vci_calibration_state.json")
+        with open(_cp, "w") as _fh:
+            json.dump({"calibration_gate_passed": True, "resolved_count": 12,
+                       "weights": {"asymmetry": 0.3, "quality": 0.3, "catalyst": 0.2, "signals": 0.2}}, _fh)
+        assert load_weights(_cp) == load_weights(), "ISA-0300: a gate-passed 4-term state must not replace the declared prior"
+    print("ISA-0300 no-auto-adopt: OK")
     # ISA-0667 MUST-FIRE + NEGATIVE CONTROLS
     assert compute_vci_source_score(fv_asymmetry=None, floor=None, acs=None, days_to_catalyst=None,
                                     signal_count=None) is None, \

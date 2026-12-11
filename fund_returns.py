@@ -194,6 +194,46 @@ def source_fund_returns(funds: list, cache_path: str = None, fetch: bool = True,
     return out
 
 
+# --- ISA-1002 (06-Dec-2026): the C4 corroborator from the NAV cache ---------------------------------------
+# Raj 06-Dec-2026 'Use the automatic figures'. Since C4 (ISA-0401/0409) est_return decides nothing: Sections
+# A/B/C come from return_architecture (Step 6.08) and est_return is only `est_basis_corroborator`. Its source was a
+# hand-typed quarterly web batch (fund_returns_cache.json, Jul-2026, basis unknown) whose staleness printed
+# 'Section A/C LOW-CONFIDENCE' every month for an input nothing consumed. The corroborator is now the trailing
+# 3-year annualised return fund_performance computes from the NAV cache Step 6.04 refreshes (same windows as the
+# FRS) - current by construction, nothing hand-typed. The July cache is kept, FROZEN, as the historical C4 evidence.
+FUND_RETURNS_CACHE_STATE = "FROZEN_HISTORICAL"
+NAV_CORROBORATOR_WINDOW = "3y"
+
+
+def nav_corroborator_returns(funds: list, as_of, perf_fn=None, fresh_fn=None, universe=None) -> dict:
+    """{KEY: {est_return_pct, source, basis, stale, pending, nav_state, as_of, why}} per fund - the C4
+    corroborator. `stale` = the fund's NAV is not FRESH at `as_of` (named by the caller); `pending` = no
+    3y return. Never a fetch, never a hand-typed value. perf_fn/fresh_fn override fund_performance (tests)."""
+    import fund_performance as _fp
+    perf_fn = perf_fn or (lambda s, d, u: _fp.fund_performance(s, d, u))
+    fresh_fn = fresh_fn or (lambda s, uu, d: _fp.nav_freshness(s, uu, d))
+    u = universe if universe is not None else _fp.load_universe()
+    out = {}
+    for f in funds or []:
+        k, sed = _key(f), str(f.get("ticker") or "")
+        if sed not in u:
+            out[k] = {"est_return_pct": None, "source": "fund_performance", "basis": BASIS_UNKNOWN,
+                      "stale": False, "pending": True, "nav_state": "NOT_IN_UNIVERSE",
+                      "why": "%s is not in fund_universe.json - no NAV series" % sed}
+            continue
+        p = perf_fn(sed, as_of, u) or {}
+        a = (((p.get("returns") or {}).get(NAV_CORROBORATOR_WINDOW) or {}).get("annualised") or {})
+        v = a.get("value")
+        fr = (fresh_fn(sed, u[sed], as_of) or {}).get("state")
+        out[k] = {"est_return_pct": None if v is None else round(float(v), 2),
+                  "source": "fund_performance realised_3y_ann (%s, as of %s) [trailing 3yr]" % (a.get("source"), a.get("as_of")),
+                  "basis": "trailing_3yr", "stale": fr != "FRESH", "pending": v is None, "nav_state": fr,
+                  "as_of": a.get("as_of"),
+                  "why": None if (v is not None and fr == "FRESH")
+                  else ("NAV %s" % fr if v is not None else "no 3y annualised return (%s)" % (a.get("reason") or fr))}
+    return out
+
+
 # --- the 12% gate ----------------------------------------------------------
 def compute_fund_gate(funds: list, returns: dict, gate_pct: float = None,
                       min_coverage: float = None) -> dict:
@@ -399,6 +439,23 @@ def selftest(verbose=True) -> int:
            "CORRECTED" in str(c.get("_comment") or "")
            or "not trailing" not in str(c.get("_comment") or ""))
 
+    # ── ISA-1002: the corroborator from the NAV cache ──
+    _u = {"S1": {}, "S2": {}}
+    _pf = lambda s, d, u: {"returns": {"3y": {"annualised": {"value": {"S1": 17.04, "S2": 9.0}[s], "as_of": "2026-12-04",
+                                                              "source": "yfinance:%s" % s}}}}
+    _fr = lambda s, uu, d: {"state": {"S1": "FRESH", "S2": "STALE_CACHE"}[s]}
+    _r = nav_corroborator_returns([{"ticker": "S1"}, {"ticker": "S2"}, {"ticker": "NOPE"}], "2026-12-05",
+                                  perf_fn=_pf, fresh_fn=_fr, universe=_u)
+    ck("ISA-1002 MUST-FIRE: a FRESH NAV fund's corroborator is its realised 3y, basis trailing_3yr, not stale",
+       _r["S1"]["est_return_pct"] == 17.04 and _r["S1"]["basis"] == "trailing_3yr" and not _r["S1"]["stale"]
+       and classify_basis(_r["S1"]["source"])["basis"] == "trailing_3yr")
+    ck("ISA-1002 NEGATIVE CONTROL: a fund whose NAV is STALE still degrades its corroborator, by name",
+       _r["S2"]["stale"] and _r["S2"]["why"] == "NAV STALE_CACHE")
+    ck("ISA-1002: a fund outside the universe is PENDING (no value invented)",
+       _r["NOPE"]["pending"] and _r["NOPE"]["est_return_pct"] is None)
+    ck("ISA-1002: a trailing corroborator is never compared to the forward hurdle (ISA-0401 kept)",
+       not basis_is_forward(_r["S1"]["basis"]))
+    ck("ISA-1002: the hand-typed cache is FROZEN_HISTORICAL", FUND_RETURNS_CACHE_STATE == "FROZEN_HISTORICAL")
     print("\nfund_returns selftest: %d failure(s)%s"
           % (len(fails), (" -> " + ", ".join(fails)) if fails else " — 13 assertions green"))
     return 1 if fails else 0
@@ -419,6 +476,11 @@ def main():
     g.add_argument("--ticker", required=True)
     sub.add_parser("list", help="list all cached returns + staleness")
     a = ap.parse_args()
+    if a.cmd == "set":
+        # ISA-1002: the cache is FROZEN_HISTORICAL (the Jul-2026 C4 evidence); the corroborator reads the NAV cache
+        print("REFUSED ISA-1002: fund_returns_cache.json is %s - the C4 corroborator is fund_performance's "
+              "realised 3y return from the NAV cache (Raj 06-Dec-2026). Nothing to set." % FUND_RETURNS_CACHE_STATE)
+        raise SystemExit(2)
     if a.cmd == "set":
         e = set_cached_return(a.path, a.ticker, a.ret, a.source, a.date)
         print(f"SET {a.ticker.upper()} = {e['return_pct']}% (source={e['source']}, date={e['date']})")

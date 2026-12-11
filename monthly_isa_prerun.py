@@ -138,6 +138,9 @@ except Exception:                                    # pragma: no cover
 
 MANIFEST = None          # run_manifest.Manifest, created in main()
 _MF_CUR = None           # {"id","name","t0","rows_in","rows_out","coverage","non_null","notes"}
+# ISA-0845 (P10r): set at Step 6 when this pass is the runner's fast first pass (--skip-fetch + placeholder, 0 tickers).
+_FAST_FIRST_PASS = False
+METRICS_DEFERRED_STEPS = ("7", "8", "8b")    # the steps whose rows are the fetched metrics' rows
 
 
 def _mf_begin(step_id, name):
@@ -213,10 +216,24 @@ def _mf_end():
         return
     c = _MF_CUR
     _MF_CUR = None
+    if _FAST_FIRST_PASS and c["id"] in METRICS_DEFERRED_STEPS and c.get("rows_out") == 0 and c.get("status") in (None, "OK"):
+        c["status"] = "SKIPPED"                     # ISA-0845 (P10r): deferred by design, never 'did not run'
+        c["notes"].append("ISA-0845 fast first pass: metrics deferred to STEP 3 (--skip-fetch, placeholder metrics); zero "
+                          "rows by design - the post-fetch pass runs this step on the fetched metrics")
     MANIFEST.record(c["id"], c["name"], status=c["status"], rows_in=c["rows_in"],
                     rows_out=c["rows_out"], coverage=c["coverage"],
                     non_null_share=c["non_null"], duration_s=round(time.time() - c["t0"], 2),
                     notes=c["notes"])
+
+
+def _child_env():
+    """ISA-1067 (P10ag R17): a run_script child inherits this run's execution-ledger binding, so its marks
+    (step9_pre_builder.apply_broker_dealability, build_current_admissibility, ...) are flushed bound to THIS run."""
+    try:
+        import framework_integrity as _fi_ce
+        return _fi_ce.child_env()
+    except Exception:                                                   # noqa: BLE001
+        return None
 
 
 def run_script(name: str, args: list[str], dry_run: bool = False) -> tuple[bool, str, str]:
@@ -235,7 +252,7 @@ def run_script(name: str, args: list[str], dry_run: bool = False) -> tuple[bool,
     try:
         _t0 = time.time()
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=120
+            cmd, capture_output=True, text=True, timeout=120, env=_child_env()
         )
         success = result.returncode == 0
         _mf_measure(note=f"{name} rc={result.returncode} in {time.time()-_t0:.1f}s",
@@ -265,7 +282,7 @@ def run_script_rc(name: str, args: list[str], dry_run: bool = False):
         return 0, "[dry run]", ""
     try:
         _t0 = time.time()
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=_child_env())
         _mf_measure(note=f"{name} rc={result.returncode} in {time.time()-_t0:.1f}s")
         return result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired:
@@ -872,7 +889,8 @@ def _reconcile_price_unit(fetched, reference, ticker):
 def refresh_counterfactual_prices(store_path, fetch_fn=None, month_str=None,
                                   challenger_fn=None, sleeve_value_now=None,
                                   mu_value_now=None, _print=print, largest_ticker=None,
-                                  largest_value_now=None, largest_weight_pct=None):
+                                  largest_value_now=None, largest_weight_pct=None,
+                                  ledger_entries=None, holdings=None, as_of=None, history_fn=None):
     """WP-1/WP-4 (26-Jul-26) - refresh vuag_price_now + iwmo_price_now in ONE yfinance
     batch (closes the gap: no code refresh site existed - was prose-only), then append
     the month's freeze_history entry (idempotent). Fail-safe: fetch failure -> store
@@ -912,14 +930,48 @@ def refresh_counterfactual_prices(store_path, fetch_fn=None, month_str=None,
     except Exception as e:
         _print("WARNING A14 refresh: fetch failed (%s) - store untouched" % type(e).__name__)
         return None
+    # ⚑ ISA-0998 (06-Dec-2026): the cash-flow series is DERIVED from the transaction ledger every run (one home) and must
+    #   reproduce Raj's 18-Jul confirmed backfill and reconcile share-for-share to this month's book; otherwise the month is
+    #   UNMEASURED. The hand-kept list stopped at 10-Jul and turned every later purchase into "sleeve return" (+59pp Nov).
+    _series = None
+    if ledger_entries is not None:
+        from email_prefill import build_counterfactual_series as _bcs, CF_SERIES_STATE_OK as _cfok, unmeasured_challenger as _umc
+        if "trades_confirmed_backfill" not in store:
+            store["trades_confirmed_backfill"] = list(store.get("trades") or [])     # Raj-confirmed 18-Jul list, kept verbatim
+        _conf = store["trades_confirmed_backfill"]
+        if history_fn is None:
+            def history_fn(tickers, start):
+                import yfinance as yf
+                from datetime import date as _d, timedelta as _td
+                _s = (_d.fromisoformat(start) - _td(days=10)).isoformat()
+                return {t: {i.date().isoformat(): float(v) for i, v in
+                            yf.Ticker(t).history(start=_s, auto_adjust=False)["Close"].items()} for t in tickers}
+        try:
+            _hist = history_fn(("VUAG.L", "IWMO.L"), min((c["date"] for c in _conf if c.get("date")), default=as_of or "2026-04-01"))
+        except Exception as e:                                          # noqa: BLE001
+            _hist, _hwhy = None, "challenger price history unavailable (%s)" % type(e).__name__
+        _series = (_bcs(ledger_entries, _conf, _hist, holdings, as_of) if _hist is not None
+                   else {"state": "UNMEASURED", "why": _hwhy, "trades": []})
+        store["trades_basis"] = {"state": _series["state"], "as_of": as_of, "why": _series.get("why"),
+                                 "n_trades": len(_series.get("trades") or []), "sleeve_start": _series.get("sleeve_start"),
+                                 "excluded_pre_sleeve": _series.get("excluded_pre_sleeve"), "item": "ISA-0998",
+                                 "source": "transaction_ledger.json, reconciled to portfolio_data stocks"}
+        if _series["state"] == _cfok:
+            store["trades"] = _series["trades"]
+        _print("  A14 series (ISA-0998): %s - %s trades as of %s%s" % (_series["state"], len(_series.get("trades") or []),
+                                                                       as_of, ("" if _series["state"] == _cfok else " - " + str(_series.get("why")))))
     if challenger_fn and month_str:
-        ch = challenger_fn(store.get("trades"), store.get("vuag_price_now"),
-                           store.get("iwmo_price_now"), sleeve_value_now, mu_value_now)
+        _ok998 = _series is None or _series["state"] == "LEDGER_RECONCILED"
+        ch = (challenger_fn(store.get("trades"), store.get("vuag_price_now"),
+                            store.get("iwmo_price_now"), sleeve_value_now, mu_value_now)
+              if _ok998 else _umc(_series.get("why")))
         # ISA-0858: ONE appender (email_prefill.append_freeze_history_entry) writes every P5.4 field the
         # retention ratchet (the D5 brake) reads - the inline copy that lived here wrote neither `measured`
         # nor any of them (R4.4: two homes for one rule).
         chx = None
-        if largest_ticker:
+        if largest_ticker and not _ok998:
+            chx = _umc(_series.get("why"))
+        elif largest_ticker:
             chx = challenger_fn(store.get("trades"), store.get("vuag_price_now"), store.get("iwmo_price_now"),
                                 sleeve_value_now, largest_value_now, exclude_ticker=largest_ticker)
         from email_prefill import append_freeze_history_entry as _afh
@@ -1064,6 +1116,8 @@ def main():
                              "defers work; it never loses any.")
     parser.add_argument("--dry-run",         action="store_true",
                         help="Print commands without executing them.")
+    parser.add_argument("--resume-phase-a2", default=None,
+                        help="ISA-1024: continue a pass checkpointed after Step 6 from its A1 file (the runner passes it)")
     parser.add_argument("--resume-phase-b", default=None,
                         help="ISA-0845: continue a checkpointed pass from its phase-A file (the runner passes it)")
     parser.add_argument("--plan-stability-only", action="store_true",
@@ -1094,7 +1148,14 @@ def main():
 
     if args.plan_stability_only:
         sys.exit(_plan_stability_only(args))
+    if getattr(args, "resume_phase_a2", None):
+        # ISA-1024: phase A2 is a FRESH process - runtime packages first (ISA-0994 lesson), then the checkpointed state.
+        _activate_runtime_packages()
+        sys.exit(_resume_phase_a2(args.resume_phase_a2))
     if getattr(args, "resume_phase_b", None):
+        # ⚑ ISA-0994 (06-Dec-2026): phase B is a FRESH process - it must put the runtime packages on the path before
+        #   resuming, or A14's challenger refresh dies 'No module named yfinance' and the month's freeze entry is lost.
+        _activate_runtime_packages()
         sys.exit(_resume_phase_b(args.resume_phase_b))
 
     isa_folder = args.isa_folder or os.path.dirname(SCRIPT_DIR)
@@ -1254,6 +1315,17 @@ def main():
     _mf_begin("0", "framework_integrity.preflight")
     try:
         import framework_integrity as _fi
+        try:                                                            # ISA-1022: renew claims near expiry from their falsifiers
+            _rt1022 = _fi.retest_due_claims(SCRIPT_DIR)
+            summary["negative_claim_retests"] = _rt1022
+            if _rt1022["n_tested"]:
+                print("  negative-claim retests (ISA-1022): " + ", ".join("%s %s" % (r["test_id"], r["verdict"]) for r in _rt1022["rows"]))
+            for _r1022 in _rt1022.get("rows") or []:
+                if _r1022.get("verdict") != "CLAIM_HOLDS_TODAY":      # FALSIFIED / UNTESTABLE / EXPIRED_UNTESTED
+                    warnings.append("Step 0 (ISA-1022): negative claim %s re-test %s - %s"
+                                    % (_r1022.get("test_id"), _r1022.get("verdict"), str(_r1022.get("detail"))[:200]))
+        except Exception as _e1022:                                     # noqa: BLE001
+            warnings.append("ISA-1022 negative-claim retest unavailable: %s" % _e1022)
         _pf = _fi.preflight(SCRIPT_DIR)
         summary["framework_integrity_preflight"] = _pf
         _mf_measure(status=("OK" if _pf["state"] == "OK" else "DEGRADED"),
@@ -1596,6 +1668,28 @@ def main():
                         print(f"  A13: {len(_unconf)} recommendation(s) UNCONFIRMED "
                               f"(no export coverage) - reported, NOT counted as declined: "
                               f"{[u['ticker'] for u in _unconf]}")
+                    # ⚑ ISA-0819 (P10ag R17): the append-only A13 override record (override_store) is the ONE home of
+                    #   the investor's stated reason. override_log rows carry it (or NOT_RECORDED); an off-framework SELL
+                    #   inside min-hold with no record is a MUST-FIRE prompt (warning), never silently counted.
+                    try:
+                        import override_store as _ovs
+                        import position_alerts as _pa819
+                        _ovr = _ovs.load(SCRIPT_DIR)
+                        _since819 = (run_date - timedelta(days=120)).isoformat()
+                        _txn819 = (json.load(open(os.path.join(SCRIPT_DIR, "transaction_ledger.json"), encoding="utf-8"))
+                                   .get("entries") or [])
+                        _prm = _ovs.exits_needing_reason(_txn819, _pa819.min_hold_from_ledger(root=SCRIPT_DIR) or {},
+                                                         _ovr, _led.get("entries", []), _since819)
+                        summary["override_records"] = _ovs.summary_block(_ovr, _prm)
+                        _ov = _ovs.annotate(_ov, _ovr)
+                        for _p819 in _prm:
+                            warnings.append("A13 OVERRIDE REASON REQUIRED (ISA-0819): %s sold %s inside its min-hold "
+                                            "(until %s) with no framework sell decision and no recorded reason - %s"
+                                            % (_p819["ticker"], _p819["trade_date"], _p819["min_hold_until"], _p819["prompt"]))
+                    except Exception as _e819:                          # noqa: BLE001
+                        summary["override_records"] = {"state": "UNREADABLE", "why": "%s: %s" % (type(_e819).__name__, _e819)}
+                        warnings.append("A13 OVERRIDE REASON REQUIRED (ISA-0819): the override record could not be read "
+                                        "(%s: %s) - reasons are UNKNOWN this run, not absent" % (type(_e819).__name__, _e819))
                     if _ov:
                         summary["override_log"] = _ov
                         print(f"  A13: {len(_ov)} override(s) logged: "
@@ -2313,6 +2407,8 @@ def main():
                 json.dump({"_meta": {"month_label": month_label}, "tickers": {},
                            "_warning": "--skip-fetch: metrics not pulled on this pass"}, f)
             print("  Placeholder metrics file written (fetch deferred to the standalone STEP 2).")
+            if _reason == "--skip-fetch requested":
+                globals()["_FAST_FIRST_PASS"] = True    # ISA-0845 (P10r): steps 7/8/8b zero rows = deferred, not failed
         try:
             with open(watchlist_metrics_path, encoding="utf-8") as f:
                 _wm = json.load(f)
@@ -2406,6 +2502,134 @@ def main():
                                         % (_pitm["n_capture_failed"],
                                            sorted((_pitm.get("capture_errors") or {}))[:10]))
 
+    # ── ISA-1024 (P10ag R17, 09-Dec-2026): PHASE SPLIT AFTER STEP 6 (PRERUN_PHASE_A1) ─────────────────────────────────
+    # ⚑ REAL 05-Dec-2026: cold phase A (0a-9c) took 157.4 s of the 172 s per-call ceiling and phase A had no checkpoint
+    #   inside itself, so a cut call repeated Steps 0a-6. Everything from Step 6f to the end of main() now lives VERBATIM
+    #   in _prerun_phase_a2; when the RUNNER asks (ISA_PRERUN_PHASE_A1_FILE) and Steps 0a-6 used more than the split
+    #   threshold of THIS call, the pass checkpoints here and the next `--stage run` call resumes at 6f
+    #   (`--resume-phase-a2`). Otherwise it continues inline, unchanged. _PHASE_A2_NAMES is AST-proven (selftest).
+    _ctx_a2 = {_k: _v for _k, _v in locals().items() if _k in _PHASE_A2_NAMES}
+    if _phase_a1_split_due(_RUN_STARTED_AT) and _save_phase_a1(_ctx_a2) == 0:
+        return 0
+    return _prerun_phase_a2(_ctx_a2)
+
+
+def _prerun_phase_a2(_ctx):
+    """ISA-1024 (P10ag R17): Steps 6f..9c of the monthly pre-run (then phase B inline or checkpointed at 9c), moved
+    VERBATIM out of main() so they can run inline (single pass, behaviour unchanged) or in their OWN host call
+    (`--resume-phase-a2`, from the PRERUN_PHASE_A1 checkpoint written after Step 6). `_ctx` carries exactly the main()
+    locals this phase reads (_PHASE_A2_NAMES, AST-proven by phase_a2_carry_gaps); a name absent from `_ctx` stays
+    unbound here exactly as it would have been in main()."""
+    if 'MANIFEST' in _ctx:
+        MANIFEST = _ctx['MANIFEST']
+    if '_MA' in _ctx:
+        _MA = _ctx['_MA']
+    if '_MON' in _ctx:
+        _MON = _ctx['_MON']
+    if '_RUN_STARTED_AT' in _ctx:
+        _RUN_STARTED_AT = _ctx['_RUN_STARTED_AT']
+    if '_al' in _ctx:
+        _al = _ctx['_al']
+    if '_b' in _ctx:
+        _b = _ctx['_b']
+    if '_bad' in _ctx:
+        _bad = _ctx['_bad']
+    if '_ce' in _ctx:
+        _ce = _ctx['_ce']
+    if '_cov' in _ctx:
+        _cov = _ctx['_cov']
+    if '_e' in _ctx:
+        _e = _ctx['_e']
+    if '_ex' in _ctx:
+        _ex = _ctx['_ex']
+    if '_f' in _ctx:
+        _f = _ctx['_f']
+    if '_fr' in _ctx:
+        _fr = _ctx['_fr']
+    if '_g' in _ctx:
+        _g = _ctx['_g']
+    if '_glob' in _ctx:
+        _glob = _ctx['_glob']
+    if '_k' in _ctx:
+        _k = _ctx['_k']
+    if '_live' in _ctx:
+        _live = _ctx['_live']
+    if '_pd' in _ctx:
+        _pd = _ctx['_pd']
+    if '_pf' in _ctx:
+        _pf = _ctx['_pf']
+    if '_r' in _ctx:
+        _r = _ctx['_r']
+    if '_rc' in _ctx:
+        _rc = _ctx['_rc']
+    if '_srs' in _ctx:
+        _srs = _ctx['_srs']
+    if '_t' in _ctx:
+        _t = _ctx['_t']
+    if '_u' in _ctx:
+        _u = _ctx['_u']
+    if '_v' in _ctx:
+        _v = _ctx['_v']
+    if '_wm' in _ctx:
+        _wm = _ctx['_wm']
+    if 'analytics_path' in _ctx:
+        analytics_path = _ctx['analytics_path']
+    if 'args' in _ctx:
+        args = _ctx['args']
+    if 'degraded' in _ctx:
+        degraded = _ctx['degraded']
+    if 'email_path' in _ctx:
+        email_path = _ctx['email_path']
+    if 'entry_audit_path' in _ctx:
+        entry_audit_path = _ctx['entry_audit_path']
+    if 'errors' in _ctx:
+        errors = _ctx['errors']
+    if 'f' in _ctx:
+        f = _ctx['f']
+    if 'flags' in _ctx:
+        flags = _ctx['flags']
+    if 'manifest_path' in _ctx:
+        manifest_path = _ctx['manifest_path']
+    if 'month_label' in _ctx:
+        month_label = _ctx['month_label']
+    if 'msg' in _ctx:
+        msg = _ctx['msg']
+    if 'ok' in _ctx:
+        ok = _ctx['ok']
+    if 'portfolio_path' in _ctx:
+        portfolio_path = _ctx['portfolio_path']
+    if 'prior_port_path' in _ctx:
+        prior_port_path = _ctx['prior_port_path']
+    if 'r' in _ctx:
+        r = _ctx['r']
+    if 'run_date' in _ctx:
+        run_date = _ctx['run_date']
+    if 'run_month' in _ctx:
+        run_month = _ctx['run_month']
+    if 'stderr' in _ctx:
+        stderr = _ctx['stderr']
+    if 'stdout' in _ctx:
+        stdout = _ctx['stdout']
+    if 'step9_pre_path' in _ctx:
+        step9_pre_path = _ctx['step9_pre_path']
+    if 'summary' in _ctx:
+        summary = _ctx['summary']
+    if 'valid' in _ctx:
+        valid = _ctx['valid']
+    if 'vmsg' in _ctx:
+        vmsg = _ctx['vmsg']
+    if 'warnings' in _ctx:
+        warnings = _ctx['warnings']
+    if 'watchlist_config_path' in _ctx:
+        watchlist_config_path = _ctx['watchlist_config_path']
+    if 'watchlist_metrics_path' in _ctx:
+        watchlist_metrics_path = _ctx['watchlist_metrics_path']
+    if 'watchlist_promotion_log' in _ctx:
+        watchlist_promotion_log = _ctx['watchlist_promotion_log']
+    if 'watchlist_scored_path' in _ctx:
+        watchlist_scored_path = _ctx['watchlist_scored_path']
+    if 'xray_path' in _ctx:
+        xray_path = _ctx['xray_path']
     # ── Step 6f — ECB PIT FX (ISA-0197 / ISA-0744 FX closure, 24-Sep-2026) ─────────────────────
     # ⚑ ONE canonical FX acquisition per run: ECB Data Portal SDMX REST (EXR D.<CCY>.EUR.SP00.A,
     #   csvdata) for exactly the currencies this month's PIT vintage needs (census from Step 6's
@@ -2559,6 +2783,29 @@ def main():
                 for e in _vci:
                     if e.get("acs") is None:
                         e["acs"] = e.get("acs_score")
+                # ISA-0999: the VCI run's MEASURED deployability inputs (FV per share, catalyst type/domain/
+                #   date, priors, structure) come from the canonical store (vci_watchlist_store - one home);
+                #   watchlist_tickers.vci_watchlist never carried them (6 of 6 REFUSED in Dec-2026). A
+                #   missing/stale record is named below, never a silent null.
+                try:
+                    import vci_watchlist_store as _vws999
+                    _asof999 = (run_date.isoformat() if hasattr(run_date, "isoformat") else date.today().isoformat())
+                    _rep999 = _vws999.overlay_deployability(
+                        _vci, _vws999.deployability(SCRIPT_DIR, as_of=_asof999), _asof999)
+                    summary["vci_deployability"] = {k: _rep999[k] for k in
+                                                    ("state", "as_of", "n_rows", "n_overlaid", "missing_required",
+                                                     "not_in_record")}
+                    if _rep999["state"] != "PRESENT":
+                        warnings.append("Step 6.5 (ISA-0999): VCI deployability record %s - %s"
+                                        % (_rep999["state"], _rep999.get("why")))
+                    for _t999, _m999 in sorted(_rep999["missing_required"].items()):
+                        warnings.append("Step 6.5 (ISA-0999): %s - the VCI run did not record %s; UNMEASURED at "
+                                        "the re-price (a measurement gap, not a verdict)" % (_t999, ", ".join(_m999)))
+                except Exception as _e999:                               # noqa: BLE001
+                    summary["vci_deployability"] = {"state": "ERROR", "why": "%s: %s" % (type(_e999).__name__, _e999)}
+                    warnings.append("Step 6.5 (ISA-0999): the VCI deployability record could not be read (%s: %s) "
+                                    "- every VCI field the run measured is UNMEASURED this run"
+                                    % (type(_e999).__name__, _e999))
                 # v2: portfolio value for E5 liquidity sizing (best-effort; None -> no cap)
                 # ⚑ ISA-0673 (12-Sep-2026). This used to probe three key names -
                 #   'total_value', 'portfolio_value', 'summary.total_value' - and
@@ -3819,6 +4066,7 @@ def main():
                 "--watchlist",   watchlist_config_path,
                 "--month-label", month_label,
                 "--portfolio",   portfolio_path,      # ISA-0600 sleeve covariance gate
+                "--as-of",       run_date.isoformat(),  # ISA-0803: screen sightings counted point-in-time
                 "--out",         step9_pre_path,
             ],
             dry_run=args.dry_run,
@@ -4038,6 +4286,25 @@ def main():
         summary["horizon_value"] = {"state": "FAILED", "why": "%s: %s" % (type(_hve).__name__, _hve)}
         warnings.append("Step 8h (ISA-0744): horizon-value E[r] RAISED (%s: %s) - SHADOW only, no "
                         "capital effect" % (type(_hve).__name__, _hve))
+    # ── Step 8h-a2 — A2 FALSE-NEGATIVE MONITOR (ISA-0744, Raj 09-Dec-2026 'ER12 authorises + A2 monitor') ──────────
+    # ⚑ The additive E[r] stays the T1 A2 screen pre-filter; ER12 authorises capital. Every month: the names A2 excludes
+    #   that ER12 passes (VALID_MECHANICAL flagged) and the cycle's screen near-misses (within 5pp below the floor) that
+    #   have no horizon-value case (the unmeasured blind spot, counted). Evidence only - moves no capital (R4.12).
+    try:
+        import horizon_value as _hv744
+        _hvp744 = os.path.join(SCRIPT_DIR, f"horizon_value_{month_label}.json")
+        _hvd744 = json.load(open(_hvp744, encoding="utf-8")) if os.path.exists(_hvp744) else None
+        summary["a2_false_negative_monitor"] = _hv744.a2_false_negative_monitor(
+            _hvd744, screen_dir=os.path.join(SCRIPT_DIR, "screen_history"), as_of=run_date.isoformat())
+        _a2m = summary["a2_false_negative_monitor"]
+        print("  [8h-a2] A2 false-negative monitor: %s - %s excluded by A2 that ER12 passes (%s VALID_MECHANICAL)"
+              % (_a2m.get("state"), _a2m.get("n_additive_fail_er12_pass"), _a2m.get("n_valid_mechanical_excluded")))
+        if _a2m.get("verdict") == "VALID_MECHANICAL_EXCLUDED":
+            warnings.append("ISA-0744 A2 FALSE NEGATIVE: %s VALID_MECHANICAL name(s) %s pass ER12 but are excluded by the "
+                            "additive A2 floor - evidence for an A2 change (R13.7), not an automatic one"
+                            % (_a2m["n_valid_mechanical_excluded"], _a2m["valid_mechanical_excluded"]))
+    except Exception as _a2e:                                           # noqa: BLE001
+        summary["a2_false_negative_monitor"] = {"state": "FAILED", "why": "%s: %s" % (type(_a2e).__name__, _a2e)}
     # — B1/B7: drawdown ladder + regime state (drawdown_monitor.py; every scheduled run) —
     # ⚑ ISA-0858 (12-Oct-2026, B1.6b): MOVED to run BEFORE Step 6.10. It used to run after the router and
     #   the engine, so a tranche firing in this run was sized on the same cash the stock decision spent
@@ -4054,10 +4321,16 @@ def main():
                              "funding figure and is not computed (never on the stale broker-file cash)")
         _cash = float(_cash)
         _mmf = 0.0
-        import scoring_config as _sc3
-        _reserve = _ddm.compute_reserve(_cash, _mmf, 0.0,
-                                        getattr(_sc3, "DRAWDOWN_BUFFER_GBP", 500.0)
-                                        if "_sc3" in dir() else 500.0)
+        # ⚑ ISA-0286 (P10y R9, 07-Dec-2026; 12-Nov form row + Raj D23 02-Sep-2026): the review's eligible cash is reduced
+        #   by the ONE residual-cash control - target_weights.stock_sleeve.cash_reserve_gbp (D23) - the same reserve
+        #   funding_waterfall claims. The retired DRAWDOWN_BUFFER_GBP (GBP 500) was a second home (FC-D): a fired review
+        #   left GBP 500 behind while stocks were reduced by D23's GBP 250 again (pair_cash_reserve_is_single_topup_control).
+        with open(os.path.join(SCRIPT_DIR, "target_weights.json"), encoding="utf-8") as _twf_d23:
+            _d23 = (json.load(_twf_d23).get("stock_sleeve") or {}).get("cash_reserve_gbp")
+        if _d23 is None:
+            raise ValueError("ISA-0286: target_weights.stock_sleeve.cash_reserve_gbp (D23) is not declared - the drawdown "
+                             "review's eligible cash is not computed (R4.1), never on an undeclared buffer")
+        _reserve = _ddm.compute_reserve(_cash, _mmf, 0.0, float(_d23))   # 4th arg = the reserve (buffer_gbp)
         import yfinance as _yf
         _h = _yf.Ticker("VUAG.L").history(period="2y")
         _closes = list(_h["Close"].dropna()) if _h is not None and len(_h) else []
@@ -4151,7 +4424,12 @@ def main():
         for _p8t in (step9_pre_path, os.path.join(SCRIPT_DIR, f"horizon_value_{month_label}.json")):
             try:
                 with open(_p8t, encoding="utf-8") as f:
-                    _walk8t(json.load(f))
+                    _d8t = json.load(f)
+                # ⚑ ISA-1068 (P10ah R18): the capture-only A2_NEAR_MISS cases are NOT in the engine's universe - 8t
+                #   classifies the decision population only (no theme budget spent on monitor-only names)
+                if isinstance(_d8t, dict):
+                    _d8t = {k: v for k, v in _d8t.items() if k != "a2_near_miss_cases"}
+                _walk8t(_d8t)
             except Exception:                                           # noqa: BLE001
                 pass
         _tr8 = _tac.run(sorted(_pop8t), here=SCRIPT_DIR)
@@ -4356,6 +4634,14 @@ def main():
                                "donors": {k: {kk: v.get(kk) for kk in ("comparator", "state", "drawdown_pct")}
                                           for k, v in (_som.get("donors") or {}).items()},
                                "disorderly": _som.get("disorderly"), "artefact": os.path.basename(_sop)}
+        # ISA-0964 leg 2 (P10ag R17): the overall ISA benchmark's 1m/3m/YTD at the X-Ray report date, for email s6.
+        try:
+            _xr964 = json.load(open(xray_path, encoding="utf-8")) if xray_path and os.path.exists(xray_path) else {}
+            _xd964 = datetime.strptime(str((_xr964.get("_meta") or {}).get("report_date")), "%d %b %Y").date()
+            summary["sell_off"]["overall_benchmark_returns"] = _sos.benchmark_period_returns(_xd964)
+        except Exception as _e964:                                      # noqa: BLE001
+            summary["sell_off"]["overall_benchmark_returns"] = {
+                "state": "UNKNOWN", "why": "X-Ray report date / series unavailable: %s: %s" % (type(_e964).__name__, _e964)}
         if _any.get("state") != "CLEAR":
             warnings.append("Step 6.10so ACTIVE SELL-OFF %s (ISA-0907, %s leg): %s - no fund trim may fund a stock "
                             "purchase this run; cash-funded buys unaffected" % (_any.get("state"), _any.get("leg"), _any.get("why")))
@@ -4382,6 +4668,21 @@ def main():
                                baseline_plan_path=(_cdep if os.path.exists(_cdep) else None))
             summary["capital_decision_engine"] = _cde.summary(_cder)
             summary["capital_decision_engine"]["ledger"] = (_cder.get("_ledger") or {}).get("state")
+            # ⚑ ISA-1068 (P10ah R18) isolation witness: no capture-only A2_NEAR_MISS name may reach the engine via a
+            #   horizon-value case. LEAK is an ERROR-grade warning (the consumer exclusion failed), never silent.
+            try:
+                _hv1068 = json.load(open(os.path.join(SCRIPT_DIR, f"horizon_value_{month_label}.json"), encoding="utf-8"))
+                _a21068 = {c.get("ticker") for c in (_hv1068.get("a2_near_miss_cases") or []) if isinstance(c, dict)}
+                _lk1068 = sorted(t for t, d in ((_cder.get("dossiers") or {}).items())
+                                 if t in _a21068 and isinstance(d, dict) and d.get("in_hv"))
+                summary["a2_near_miss_isolation"] = {"state": "LEAK" if _lk1068 else "OK", "n_a2_cases": len(_a21068),
+                                                     "leaked": _lk1068, "rule": "ISA-1068: A2_NEAR_MISS cases are "
+                                                     "capture-only - in_hv must be False for every one in the engine"}
+                if _lk1068:
+                    warnings.append("ERROR ISA-1068 A2_NEAR_MISS LEAK: %s reached the capital engine through a "
+                                    "horizon-value case" % ", ".join(_lk1068))
+            except Exception as _e1068:                                 # noqa: BLE001
+                summary["a2_near_miss_isolation"] = {"state": "NOT_CHECKED", "why": "%s: %s" % (type(_e1068).__name__, _e1068)}
             _s610.append("decision engine %s %s (%s)" % (_cder.get("receipt_id"), _cder.get("state"), _cea))
             if _cder.get("state") != "DECISION_COMPLETE":
                 warnings.append(
@@ -5176,18 +5477,22 @@ def _prerun_phase_b(_ctx):
                       if (_tw5.get(f.get("ticker"), {}) or {}).get("bucket") != "hedge"]
         except Exception:
             pass
-        _cache_path = os.path.join(SCRIPT_DIR, "fund_returns_cache.json")
         if _funds:
-            _rets = _fr.source_fund_returns(_funds, cache_path=_cache_path,
-                                            fetch=not args.dry_run)
+            # ISA-1002 (Raj 06-Dec-2026): the C4 corroborator is fund_performance's realised 3y annualised from
+            #   the NAV cache Step 6.04 refreshed - nothing hand-typed, no web batch. fund_returns_cache.json is
+            #   FROZEN_HISTORICAL (the Jul-2026 C4 evidence) and is not read. fund_cache_status now types the
+            #   CORROBORATOR only: Sections A/B/C come from return_architecture (Step 6.08).
+            _asof1002 = dt_date.today()          # phase B has no run_date; the pre-run date (= Step 6.04's as_of)
+            _rets = _fr.nav_corroborator_returns(_funds, _asof1002)
             _n_pend = sum(1 for v in _rets.values() if v.get("pending"))
             _n_stale = sum(1 for v in _rets.values() if v.get("stale"))
-            if not os.path.exists(_cache_path) or _n_pend or _n_stale:
+            if _n_pend or _n_stale:
                 fund_cache_status = "DEGRADED"
-                warnings.append(f"A11 fund_cache_status=DEGRADED — pending {_n_pend}, stale {_n_stale}, "
-                                f"cache exists={os.path.exists(_cache_path)}. Section A/C are "
-                                f"LOW-CONFIDENCE until fund_returns_cache.json is seeded "
-                                f"(fund_returns.py set — quarterly, Morningstar/Trustnet 3yr ann.)")
+                warnings.append("A11 (ISA-1002) C4 corroborator DEGRADED for %s - %s. The corroborator only; "
+                                "Sections A/B/C come from return_architecture (Step 6.08)."
+                                % (", ".join(sorted(k for k, v in _rets.items() if v.get("pending") or v.get("stale"))),
+                                   "; ".join("%s: %s" % (k, v.get("why")) for k, v in sorted(_rets.items())
+                                             if v.get("pending") or v.get("stale"))))
             # write back into analytics: fund_drift_table.rows + section_a.fund_rows
             if os.path.exists(analytics_path):
                 with open(analytics_path, encoding="utf-8") as f:
@@ -5360,6 +5665,10 @@ def _prerun_phase_b(_ctx):
                         _ana["section_b"].update({
                             "value_pct": _sb_new["value_pct"], "verdict": _sb_new.get("verdict"),
                             "bands": _sb_new.get("bands"),
+                            # ISA-0161: a verdict true by construction is withheld - carry why
+                            "verdict_withheld": _sb_new.get("verdict_withheld"),
+                            "verdict_note": _sb_new.get("verdict_note"),
+                            "independence": _sb_new.get("independence"),
                             "basis": _rar["operative_basis"],
                             "source": "return_architecture (Step 6.08)",
                             "realised_indicative": {
@@ -5512,12 +5821,19 @@ def _prerun_phase_b(_ctx):
                   key=lambda x: float(x.get("value_gbp") or 0.0), default=None)
         _nav4 = float((_pd4.get("summary") or {}).get("total_value_gbp") or 0.0)
         import datetime as _dt4
+        from email_prefill import _cf_iso as _cfi4
+        try:                                                            # ISA-0998: the ledger is the cash-flow series
+            _led4 = json.load(open(os.path.join(SCRIPT_DIR, "transaction_ledger.json"), encoding="utf-8")).get("entries") or []
+        except (OSError, ValueError):
+            _led4 = []                                                  # -> reconciliation fails -> UNMEASURED, typed
         _st4 = refresh_counterfactual_prices(
             os.path.join(SCRIPT_DIR, "sleeve_counterfactual.json"),
             month_str=__import__("run_cycle").cycle_ym(), challenger_fn=_ccf,   # ISA-0910: the cycle month
             sleeve_value_now=_slv, mu_value_now=_muv,
             largest_ticker=(_lg or {}).get("ticker"), largest_value_now=(_lg or {}).get("value_gbp"),
-            largest_weight_pct=(round(float(_lg["value_gbp"]) / _nav4 * 100, 3) if _lg and _nav4 else None))
+            largest_weight_pct=(round(float(_lg["value_gbp"]) / _nav4 * 100, 3) if _lg and _nav4 else None),
+            ledger_entries=_led4, holdings=(_pd4.get("stocks") or []),
+            as_of=_cfi4(((_pd4.get("_meta") or {}).get("data_date"))))
         print(f"  A14: challenger prices refreshed ({'ok' if _st4 else 'SKIPPED - fetch failed'})")
         if not _st4:
             # ISA-0858: a silent skip left no 2026-10 entry - the D5 brake (retention ratchet) loses a month
@@ -5862,6 +6178,25 @@ def _prerun_phase_b(_ctx):
     except Exception as _e:
         warnings.append(f"B08-R02 s6 exposure lines not handed to the email: {type(_e).__name__}: {_e}")
 
+    # ⚑ ISA-1025 (07-Dec-2026): Step 9 (email_prefill) runs BEFORE Step 9d adopts 6.08 into analytics, so its
+    #   Section A/B/C cells and s2 standing lines were built from the pre-adoption file (Dec-2026: the RETIRED est
+    #   11.7% as Section A, 'Section C NOT COMPUTED', sell-off 'NOT MEASURED'). Rebuild ONLY the machine-owned fields
+    #   with the SAME builders from the FINAL analytics + this run's summary - a transfer, never a second calculation.
+    try:
+        if os.path.exists(email_path) and os.path.exists(analytics_path):
+            import email_prefill as _ep1025
+            with open(email_path, encoding="utf-8") as f:
+                _ed1025 = json.load(f)
+            with open(analytics_path, encoding="utf-8") as f:
+                _an1025 = json.load(f)
+            _ch1025 = _ep1025.refresh_from_final_state(_ed1025, _an1025, summary)
+            with open(email_path, "w", encoding="utf-8") as f:
+                json.dump(_ed1025, f, indent=2, ensure_ascii=False)
+            print(f"  ISA-1025: email refreshed from final state ({len(_ch1025)} field(s): {', '.join(_ch1025)[:200]})")
+    except Exception as _e1025:                                          # noqa: BLE001
+        warnings.append("ISA-1025: email Section A/B/C + standing lines NOT refreshed from the final state (%s: %s) - "
+                        "the s8/s2 cells may carry pre-adoption values" % (type(_e1025).__name__, _e1025))
+
     # Write run_context
     if errors:
         status = "ERROR" if len(errors) >= 2 else "PARTIAL"
@@ -6074,17 +6409,211 @@ _PHASE_B_NAMES = ("args", "month_label", "run_month", "portfolio_path", "xray_pa
 PHASE_A_TOKEN = "PRERUN_PHASE_A_COMPLETE"
 PHASE_SPLIT_AFTER_S_DEFAULT = 95.0     # seconds of Steps 0a-9c after which the assurance phase gets its own call
 
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+# ISA-1024 (P10ag R17, 09-Dec-2026) — PHASE SPLIT AFTER STEP 6 (resumable phase A2 = Steps 6f..9c)
+# ═════════════════════════════════════════════════════════════════════════════════════════════
+_PHASE_A2_NAMES = ("MANIFEST", "_MA", "_MON", "_RUN_STARTED_AT", "_al", "_b", "_bad", "_ce", "_cov", "_e", "_ex",
+                   "_f", "_fr", "_g", "_glob", "_k", "_live", "_pd", "_pf", "_r", "_rc", "_srs", "_t", "_u", "_v",
+                   "_wm", "analytics_path", "args", "degraded", "email_path", "entry_audit_path", "errors", "f",
+                   "flags", "manifest_path", "month_label", "msg", "ok", "portfolio_path", "prior_port_path", "r",
+                   "run_date", "run_month", "stderr", "stdout", "step9_pre_path", "summary", "valid", "vmsg",
+                   "warnings", "watchlist_config_path", "watchlist_metrics_path", "watchlist_promotion_log",
+                   "watchlist_scored_path", "xray_path")
+PHASE_A1_TOKEN = "PRERUN_PHASE_A1_COMPLETE"
+PHASE_A1_SCHEMA = "PRERUN_PHASE_A1/1"
+PHASE_A1_SPLIT_AFTER_S_DEFAULT = 105.0  # s of Steps 0a-6 in THIS call: 172 s ceiling - 6f..9c (24 s measured 05-Dec) x2.5
+_CALL_STARTED_AT = None                 # set on an A2 resume: the 9c split clock is the CALL's, not the pass's
+PHASE_A2_RESUMED_SPLIT_AFTER_S_DEFAULT = 60.0   # 9c threshold in a RESUMED A2 call: 172 s - B (<= 75 s measured) - margin
+
+
+def _phase_a1_split_due(started_at: float) -> bool:
+    """Split after Step 6 only when the RUNNER asked (ISA_PRERUN_PHASE_A1_FILE), the rollback is not set
+    (ISA_PRERUN_PHASE_A1_SPLIT=0, R4.13) and Steps 0a-6 used more than the threshold. Otherwise single-phase."""
+    if not os.environ.get("ISA_PRERUN_PHASE_A1_FILE") or os.environ.get("ISA_PRERUN_PHASE_A1_SPLIT", "1") == "0":
+        return False
+    try:
+        thr = float(os.environ.get("ISA_PRERUN_PHASE_A1_SPLIT_AFTER_S", PHASE_A1_SPLIT_AFTER_S_DEFAULT))
+    except ValueError:
+        thr = PHASE_A1_SPLIT_AFTER_S_DEFAULT
+    return (time.time() - started_at) > thr
+
+
+def phase_a2_carry_gaps(source: str) -> list:
+    """ISA-1024 AST PROOF: the main() locals that _prerun_phase_a2 reads (loads in any nested scope, plus the phase-B
+    names its locals() hands on at 9c) but that _PHASE_A2_NAMES does not carry. [] = the carried-state list is complete.
+    A name listed here would be unbound (or silently a global) in a resumed phase A2."""
+    import ast as _ast
+    tree = _ast.parse(source)
+    fns = {n.name: n for n in tree.body if isinstance(n, _ast.FunctionDef)}
+    consts = {}
+    for n in tree.body:
+        if isinstance(n, _ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], _ast.Name) \
+                and n.targets[0].id in ("_PHASE_A2_NAMES", "_PHASE_B_NAMES"):
+            consts[n.targets[0].id] = set(_ast.literal_eval(n.value))
+
+    def _bound(nodes):
+        out = set()
+
+        def visit(n):
+            if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                out.add(n.name)
+                return
+            if isinstance(n, _ast.Lambda):
+                return
+            if isinstance(n, (_ast.ListComp, _ast.SetComp, _ast.DictComp, _ast.GeneratorExp)):
+                for g in n.generators:
+                    visit(g.iter)
+                return
+            if isinstance(n, _ast.Name) and isinstance(n.ctx, (_ast.Store, _ast.Del)):
+                out.add(n.id)
+            if isinstance(n, (_ast.Import, _ast.ImportFrom)):
+                for a in n.names:
+                    out.add((a.asname or a.name).split(".")[0])
+            if isinstance(n, _ast.ExceptHandler) and n.name:
+                out.add(n.name)
+            for c in _ast.iter_child_nodes(n):
+                visit(c)
+        for s in nodes:
+            visit(s)
+        return out
+    main_bound = _bound(fns["main"].body)
+    body = [s for s in fns["_prerun_phase_a2"].body if not (isinstance(s, _ast.If) and isinstance(s.test, _ast.Compare)
+                                                           and isinstance(s.test.comparators[0], _ast.Name)
+                                                           and s.test.comparators[0].id == "_ctx")]
+    loads = {n.id for s in body for n in _ast.walk(s) if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Load)}
+    need = (loads | consts.get("_PHASE_B_NAMES", set())) & main_bound
+    return sorted(need - consts.get("_PHASE_A2_NAMES", set()))
+
+
+def _a1_portable(ctx: dict):
+    """Module objects -> import markers; CLOSED file handles (spent `with open(...) as f` names - unusable in either
+    phase; found on the P10ag SHADOW: 'f', '_f') are dropped and listed; anything else unpicklable -> refusal.
+    Returns (portable ctx, [unpicklable names])."""
+    import io
+    import pickle
+    import types
+    out, bad, dropped = {}, [], []
+    for k, v in ctx.items():
+        if isinstance(v, types.ModuleType):
+            out[k] = {"__isa_module__": v.__name__}
+            continue
+        if isinstance(v, io.IOBase) and getattr(v, "closed", False):
+            dropped.append(k)
+            continue
+        try:
+            pickle.dumps(v)
+        except Exception:                                               # noqa: BLE001
+            bad.append(k)
+            continue
+        out[k] = v
+    if dropped:
+        out["__isa_dropped_closed_handles__"] = sorted(dropped)
+    return out, sorted(bad)
+
+
+def _a1_restore(ctx: dict) -> dict:
+    import importlib
+    return {k: (importlib.import_module(v["__isa_module__"]) if isinstance(v, dict) and set(v) == {"__isa_module__"}
+                else v) for k, v in ctx.items() if k != "__isa_dropped_closed_handles__"}
+
+
+def _save_phase_a1(ctx: dict):
+    """Checkpoint after Step 6: main()'s phase-A2 state + the run manifest + the module-global run state + the integrity
+    ledger binding, so the NEXT call continues the SAME pass at 6f. Returns 0 when checkpointed; None when it REFUSES
+    (a carried value cannot be persisted) - the pass then continues inline and the refusal is a published warning."""
+    import pickle
+    path = os.environ.get("ISA_PRERUN_PHASE_A1_FILE")
+    if not path:
+        return None
+    portable, bad = _a1_portable(ctx)
+    if bad:
+        (ctx.get("warnings") if isinstance(ctx.get("warnings"), list) else []).append(
+            "ISA-1024 A1 CHECKPOINT REFUSED: carried value(s) %s cannot be persisted - Steps 6f..9c run inline in this "
+            "call (single-phase, as before ISA-1024)" % bad)
+        print("  [ISA-1024] A1 checkpoint REFUSED (unpicklable %s) - continuing inline" % bad)
+        return None
+    _mf_end()
+    try:
+        import framework_integrity as _fi_a1
+        _fi_a1.flush_ledger()
+        _binding = dict(getattr(_fi_a1, "_RUN_BINDING", {}) or {})
+    except Exception:                                                   # noqa: BLE001
+        _binding = {}
+    doc = {"schema": PHASE_A1_SCHEMA, "saved_at": datetime.now().isoformat(timespec="seconds"),
+           "elapsed_s": round(time.time() - ctx["_RUN_STARTED_AT"], 1), "month_label": ctx.get("month_label"),
+           "identity": _phase_identity(), "ctx": portable, "manifest": MANIFEST,
+           "plan_stability_pending": list(_PLAN_STABILITY_PENDING), "fast_first_pass": bool(_FAST_FIRST_PASS),
+           "fi_binding": _binding}
+    with open(path + ".tmp", "wb") as fh:
+        pickle.dump(doc, fh)
+    os.replace(path + ".tmp", path)
+    print("\n%s at %.0fs - Steps 0a-6 done; Steps 6f..9c (and the assurance phase) run in the NEXT call (re-run "
+          "--stage run). A1 file: %s" % (PHASE_A1_TOKEN, doc["elapsed_s"], path))
+    return 0
+
+
+def _resume_phase_a2(path: str, month_label: str = None) -> int:
+    """`--resume-phase-a2 PATH`: continue the pass checkpointed after Step 6. REFUSES (PRERUN_PHASE_A2_REFUSED, rc 2,
+    never raises) on an unreadable file, an unknown schema, a month mismatch or any change of the signed rolls."""
+    import pickle
+    global MANIFEST, _FAST_FIRST_PASS, _CALL_STARTED_AT
+    _call_t0 = time.time()                  # the call clock starts HERE (the identity check below costs seconds)
+    try:
+        with open(path, "rb") as fh:
+            doc = pickle.load(fh)
+        if not isinstance(doc, dict):
+            raise TypeError("A1 file holds %s, not a dict" % type(doc).__name__)
+    except Exception as exc:                                            # noqa: BLE001
+        print("PRERUN_PHASE_A2_REFUSED: A1 file unreadable (%s: %s) - re-run the full pass" % (type(exc).__name__, exc))
+        return 2
+    if doc.get("schema") != PHASE_A1_SCHEMA:
+        print("PRERUN_PHASE_A2_REFUSED: unknown A1 file schema %r" % doc.get("schema"))
+        return 2
+    if month_label is not None and doc.get("month_label") != month_label:
+        print("PRERUN_PHASE_A2_REFUSED: A1 file is for %r, this cycle is %r" % (doc.get("month_label"), month_label))
+        return 2
+    now_id = _phase_identity()
+    if doc.get("identity") != now_id or "error" in now_id:
+        print("PRERUN_PHASE_A2_REFUSED: the tree changed since phase A1 (%s -> %s) - re-run the full pass"
+              % (doc.get("identity"), now_id))
+        return 2
+    _CALL_STARTED_AT = _call_t0
+    try:
+        import isa_source_cache as _sc_a2
+        _sc_a2.enable_snapshot(True)
+        _sc_a2.route_ast_parse()
+    except Exception:                                                   # noqa: BLE001
+        pass
+    MANIFEST = doc.get("manifest")
+    _FAST_FIRST_PASS = bool(doc.get("fast_first_pass"))
+    _PLAN_STABILITY_PENDING[:] = doc.get("plan_stability_pending") or []
+    try:
+        import framework_integrity as _fi_a2
+        if doc.get("fi_binding"):
+            _fi_a2._RUN_BINDING.clear()
+            _fi_a2._RUN_BINDING.update(doc["fi_binding"])
+    except Exception:                                                   # noqa: BLE001
+        pass
+    print("[phase A2] resuming the pass checkpointed after Step 6 from %s (phase A1 ended at %ss)"
+          % (path, doc.get("elapsed_s")))
+    return _prerun_phase_a2(_a1_restore(doc["ctx"]))
+
 
 def _phase_split_due(started_at: float) -> bool:
     """Split only when the RUNNER asked for it (ISA_PRERUN_PHASE_FILE) and Steps 0a-9c used more than the threshold.
     Without the runner (direct run, dry runs, tests) the pass is always single-phase, exactly as before."""
     if not os.environ.get("ISA_PRERUN_PHASE_FILE"):
         return False
+    # ⚑ ISA-1024 (P10ag SHADOW finding): a RESUMED phase A2 call reached 9c at 87 s and ran phase B inline to 162 s of
+    #   the 172 s ceiling (B measured 33-75 s). A resumed call exists only because time was tight, so its 9c threshold is
+    #   the stricter PHASE_A2_RESUMED_SPLIT_AFTER_S_DEFAULT; an ordinary pass keeps PHASE_SPLIT_AFTER_S_DEFAULT.
+    _dflt = PHASE_A2_RESUMED_SPLIT_AFTER_S_DEFAULT if _CALL_STARTED_AT else PHASE_SPLIT_AFTER_S_DEFAULT
     try:
-        thr = float(os.environ.get("ISA_PRERUN_PHASE_SPLIT_AFTER_S", PHASE_SPLIT_AFTER_S_DEFAULT))
+        thr = float(os.environ.get("ISA_PRERUN_PHASE_SPLIT_AFTER_S", _dflt))
     except ValueError:
-        thr = PHASE_SPLIT_AFTER_S_DEFAULT
-    return (time.time() - started_at) > thr
+        thr = _dflt
+    # ISA-1024: a resumed phase A2 measures THIS call (its pass start is the A1 call's)
+    return (time.time() - max(started_at, _CALL_STARTED_AT or 0)) > thr
 
 
 def _phase_identity() -> dict:
@@ -6121,6 +6650,24 @@ def _save_phase_a(ctx: dict) -> int:
           "6.10d, manifest, final run_context) runs in the NEXT call (re-run --stage run). Phase file: %s"
           % (PHASE_A_TOKEN, doc["elapsed_s"], path))
     return 0
+
+
+def _activate_runtime_packages(ensure_fn=None) -> dict:
+    """ISA-0994/ISA-0786: the declared runtime packages on sys.path + PYTHONPATH for THIS process (one home)."""
+    try:
+        import yfinance  # noqa: F401
+        return {"state": "PRESENT", "why": "importable"}
+    except ImportError:
+        pass
+    try:
+        if ensure_fn is None:
+            import suite_census_runner as _scr_rt
+            ensure_fn = _scr_rt.ensure_runtime_packages
+        _dep = ensure_fn()
+    except Exception as exc:                                            # noqa: BLE001
+        _dep = {"state": "UNAVAILABLE", "why": "%s: %s" % (type(exc).__name__, exc)}
+    print("  runtime packages (ISA-0994): %s -> %s" % (_dep.get("state"), _dep.get("target")))
+    return _dep
 
 
 def _resume_phase_b(path: str) -> int:
@@ -6179,6 +6726,29 @@ def _selftest(verbose: bool = True) -> int:
         if verbose:
             print(("  ok   " if cond else "  FAIL ") + name)
 
+    # ── ISA-0845 (P10r): fast first pass - deferred metrics steps are SKIPPED, nothing else is softened ─────
+    global MANIFEST, _MF_CUR, _FAST_FIRST_PASS
+    _sv845 = (MANIFEST, _MF_CUR, _FAST_FIRST_PASS)
+    try:
+        import run_manifest as _rm845
+        def _step845(sid, rows_out, ffp, status=None):
+            globals()["MANIFEST"] = _rm845.Manifest("tst_2099") if hasattr(_rm845, "Manifest") else None
+            globals()["_FAST_FIRST_PASS"] = ffp
+            _mf_begin(sid, "probe")
+            _mf_measure(rows_out=rows_out, status=status)
+            _mf_end()
+            return MANIFEST.steps[-1]["status"]
+        if hasattr(_rm845, "Manifest"):
+            ok("ISA-0845 (P10r) MUST-FIRE: fast first pass, step 7 zero rows -> SKIPPED (deferred, not failed)",
+               _step845("7", 0, True) == "SKIPPED")
+            ok("ISA-0845 (P10r) NEGATIVE CONTROL: the same zero rows on a normal pass stay ERROR", _step845("7", 0, False) == "ERROR")
+            ok("ISA-0845 (P10r) NEGATIVE CONTROL: a non-metrics step with zero rows stays ERROR on the fast pass",
+               _step845("9", 0, True) == "ERROR")
+            ok("ISA-0845 (P10r) NEGATIVE CONTROL: an explicit failure on step 8 stays ERROR on the fast pass",
+               _step845("8", 0, True, status="ERROR") == "ERROR")
+    finally:
+        MANIFEST, _MF_CUR, _FAST_FIRST_PASS = _sv845
+
     # ── ISA-0845 hardening: an unreadable phase-A checkpoint REFUSES with the token (never a raised loop) ──
     import io as _io845, contextlib as _cl845
     _pf845 = os.path.join(tempfile.mkdtemp(prefix="ph845_"), "prerun_phase_a.pkl")
@@ -6188,6 +6758,115 @@ def _selftest(verbose: bool = True) -> int:
         _rc845 = _resume_phase_b(_pf845)
     ok("ISA-0845 MUST-FIRE: a corrupt phase file returns PRERUN_PHASE_B_REFUSED (rc 2), never raises",
        _rc845 == 2 and "PRERUN_PHASE_B_REFUSED" in _buf845.getvalue())
+    # ── ISA-1024 (P10ag R17): phase split after Step 6 - AST-proven carried state, refusals, rollback ─────────
+    _src1024 = open(os.path.abspath(__file__), encoding="utf-8").read()
+    ok("ISA-1024 AST PROOF (selftest): every main() local read after Step 6 is carried (_PHASE_A2_NAMES complete)",
+       phase_a2_carry_gaps(_src1024) == [])
+    _mut1024 = _src1024.replace("def _prerun_phase_a2(_ctx):\n", "def _prerun_phase_a2(_ctx):\n    print(parser)\n", 1)
+    ok("ISA-1024 MUST-FIRE: a main()-only local read in phase A2 ('parser') is reported as a carry gap",
+       phase_a2_carry_gaps(_mut1024) == ["parser"])
+    _env1024 = {k: os.environ.get(k) for k in ("ISA_PRERUN_PHASE_A1_FILE", "ISA_PRERUN_PHASE_A1_SPLIT",
+                                                "ISA_PRERUN_PHASE_A1_SPLIT_AFTER_S")}
+    _d1024 = tempfile.mkdtemp(prefix="ph1024_")
+    _a1f = os.path.join(_d1024, "prerun_phase_a1.pkl")
+    try:
+        for _k in _env1024:
+            os.environ.pop(_k, None)
+        ok("ISA-1024 NEGATIVE CONTROL: without the runner's A1 file there is never a split", not _phase_a1_split_due(0.0))
+        os.environ["ISA_PRERUN_PHASE_A1_FILE"] = _a1f
+        ok("ISA-1024 MUST-FIRE: runner A1 file + 0a-6 over the threshold -> split due", _phase_a1_split_due(0.0))
+        ok("ISA-1024 NEGATIVE CONTROL: under the threshold -> no split", not _phase_a1_split_due(time.time()))
+        os.environ["ISA_PRERUN_PHASE_A1_SPLIT"] = "0"
+        ok("ISA-1024 ROLLBACK (R4.13): ISA_PRERUN_PHASE_A1_SPLIT=0 -> no split", not _phase_a1_split_due(0.0))
+        os.environ.pop("ISA_PRERUN_PHASE_A1_SPLIT", None)
+        _pf_sv = os.environ.pop("ISA_PRERUN_PHASE_FILE", None)
+        _cs_sv = globals()["_CALL_STARTED_AT"]
+        try:
+            os.environ["ISA_PRERUN_PHASE_FILE"] = os.path.join(_d1024, "prerun_phase_a.pkl")
+            globals()["_CALL_STARTED_AT"] = None
+            ok("ISA-1024 NEGATIVE CONTROL: an ordinary pass 70 s in does not split at 9c (95 s rule)",
+               not _phase_split_due(time.time() - 70))
+            globals()["_CALL_STARTED_AT"] = time.time() - 70
+            ok("ISA-1024 MUST-FIRE (P10ag SHADOW finding): a RESUMED A2 call 70 s in checkpoints at 9c (60 s rule)",
+               _phase_split_due(0.0))
+        finally:
+            globals()["_CALL_STARTED_AT"] = _cs_sv
+            if _pf_sv is None:
+                os.environ.pop("ISA_PRERUN_PHASE_FILE", None)
+            else:
+                os.environ["ISA_PRERUN_PHASE_FILE"] = _pf_sv
+        import io as _io1024, contextlib as _cl1024, glob as _gl1024, pickle as _pk1024
+        _w1024 = []
+        _rcu = _save_phase_a1({"warnings": _w1024, "_RUN_STARTED_AT": 0.0, "bad": (lambda: 1)})
+        ok("ISA-1024 MUST-FIRE: an unpicklable carried value REFUSES the checkpoint (None, inline) with a published warning",
+           _rcu is None and not os.path.exists(_a1f) and any("A1 CHECKPOINT REFUSED" in w and "bad" in w for w in _w1024))
+        _fh1024 = open(os.path.abspath(__file__), encoding="utf-8")
+        _fh1024.close()
+        _fo1024 = open(os.path.abspath(__file__), encoding="utf-8")
+        try:
+            _pc, _bc = _a1_portable({"f": _fh1024, "x": 1})
+            ok("ISA-1024 (P10ag SHADOW finding): a CLOSED file handle is dropped and listed, never a refusal",
+               _bc == [] and "f" not in _a1_restore(_pc) and _pc.get("__isa_dropped_closed_handles__") == ["f"])
+            ok("ISA-1024 NEGATIVE CONTROL: an OPEN file handle still refuses the checkpoint",
+               _a1_portable({"f": _fo1024})[1] == ["f"])
+        finally:
+            _fo1024.close()
+        _port, _bad = _a1_portable({"_glob": _gl1024, "x": [1]})
+        ok("ISA-1024: a module in the carried state travels as an import marker and is re-imported",
+           _bad == [] and _a1_restore(_pk1024.loads(_pk1024.dumps(_port)))["_glob"] is _gl1024)
+        for _case, _bytes in (("corrupt", b"not a pickle"),
+                              ("schema", _pk1024.dumps({"schema": "PRERUN_PHASE_A/1"})),
+                              ("month", _pk1024.dumps({"schema": PHASE_A1_SCHEMA, "month_label": "nov_2099"})),
+                              ("identity", _pk1024.dumps({"schema": PHASE_A1_SCHEMA, "month_label": "dec_2099",
+                                                          "identity": {"source": "not-this-tree"}}))):
+            open(_a1f, "wb").write(_bytes)
+            _b1024 = _io1024.StringIO()
+            with _cl1024.redirect_stdout(_b1024):
+                _rr = _resume_phase_a2(_a1f, month_label="dec_2099")
+            ok("ISA-1024 MUST-FIRE: A1 file %s -> PRERUN_PHASE_A2_REFUSED rc 2, never raises" % _case,
+               _rr == 2 and "PRERUN_PHASE_A2_REFUSED" in _b1024.getvalue())
+    finally:
+        for _k, _v in _env1024.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+    _g1024 = globals(); _ord1024 = []
+    _sv1024 = (_g1024["_activate_runtime_packages"], _g1024["_resume_phase_a2"], list(sys.argv))
+    try:
+        _g1024["_activate_runtime_packages"] = lambda *a, **k: _ord1024.append("activate") or {"state": "PRESENT"}
+        _g1024["_resume_phase_a2"] = lambda p, *a, **k: _ord1024.append("resume_a2") or 0
+        sys.argv = ["monthly_isa_prerun.py", "--resume-phase-a2", "/nonexistent/prerun_phase_a1.pkl"]
+        try:
+            main()
+        except SystemExit:
+            pass
+    finally:
+        _g1024["_activate_runtime_packages"], _g1024["_resume_phase_a2"], sys.argv[:] = _sv1024[0], _sv1024[1], _sv1024[2]
+    ok("ISA-1024 MUST-FIRE: --resume-phase-a2 activates the runtime packages, then resumes phase A2",
+       _ord1024 == ["activate", "resume_a2"])
+    # ── ISA-0994: the --resume-phase-b dispatch establishes the runtime packages BEFORE resuming ──
+    _g994 = globals(); _order994 = []
+    _saved994 = (_g994["_activate_runtime_packages"], _g994["_resume_phase_b"], list(sys.argv))
+    try:
+        _g994["_activate_runtime_packages"] = lambda *a, **k: _order994.append("activate") or {"state": "PRESENT"}
+        _g994["_resume_phase_b"] = lambda p: _order994.append("resume") or 0
+        sys.argv = ["monthly_isa_prerun.py", "--resume-phase-b", "/nonexistent/prerun_phase_a.pkl"]
+        try:
+            main()
+        except SystemExit:
+            pass
+    finally:
+        _g994["_activate_runtime_packages"], _g994["_resume_phase_b"], sys.argv[:] = _saved994[0], _saved994[1], _saved994[2]
+    ok("⚑ ISA-0994 MUST-FIRE: --resume-phase-b activates the runtime packages before _resume_phase_b runs",
+       _order994 == ["activate", "resume"])
+    _c994 = []
+    _r994 = _activate_runtime_packages(ensure_fn=lambda: _c994.append(1) or {"state": "INSTALLED", "target": "/x"})
+    try:
+        import yfinance  # noqa: F401
+        ok("ISA-0994 NEGATIVE CONTROL: packages already importable -> PRESENT, no install", _r994["state"] == "PRESENT" and _c994 == [])
+    except ImportError:
+        ok("ISA-0994: packages absent -> the one home is called", _r994["state"] == "INSTALLED" and _c994 == [1])
     # ── ISA-0704: --dry-run rehearses in a sandbox copy; a live mutation is detected and refused ──
     global SCRIPT_DIR
     import shutil as _sh0704, types as _ty0704
