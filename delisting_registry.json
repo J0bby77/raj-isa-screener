@@ -11,7 +11,7 @@
       "fetch_failure",
       "UNKNOWN"
     ],
-    "updated": "2026-12-04T09:21:03+00:00"
+    "updated": "2026-12-11T09:27:27+00:00"
   },
   "names": {
     "F250-SPI|AAS.L": {
@@ -4916,7 +4916,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ADAML"
@@ -4930,7 +4930,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ADAMM"
@@ -4944,7 +4944,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ADAMN"
@@ -4958,7 +4958,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ADBT"
@@ -4972,7 +4972,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ADEA"
@@ -5014,7 +5014,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AEHR"
@@ -5195,7 +5195,7 @@
       "last_seen": "2026-09-11",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "ALHC"
@@ -5209,7 +5209,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ALKT"
@@ -5237,7 +5237,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ALMR"
@@ -5251,7 +5251,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ALMS"
@@ -5265,7 +5265,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ALVO"
@@ -5278,7 +5278,7 @@
       "last_seen": "2026-11-13",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "AMBA"
@@ -5320,7 +5320,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ANDE"
@@ -5348,7 +5348,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "APGE"
@@ -5390,7 +5390,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-11-13",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ARHS"
@@ -5460,7 +5460,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-11-13",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ASST"
@@ -5473,7 +5473,7 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "ASTH"
@@ -5501,7 +5501,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ATAI"
@@ -5529,7 +5529,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AUPH"
@@ -5627,7 +5627,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-11-13",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AZTA"
@@ -5682,7 +5682,7 @@
       "last_seen": "2026-10-09",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "BCRX"
@@ -5706,11 +5706,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "BHF"
@@ -5751,10 +5751,24 @@
       "last_seen": "2026-08-14",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "BLBD"
+    },
+    "NASDAQ|BLKB": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-08-14",
+      "runs_missing": 1,
+      "status": "returned",
+      "terminal_return_pct": null,
+      "ticker": "BLKB"
     },
     "NASDAQ|BLLN": {
       "first_missing": "2026-10-23",
@@ -5918,7 +5932,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "BTDR"
@@ -5960,7 +5974,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "BVC"
@@ -6085,7 +6099,7 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "CDNL"
@@ -6112,7 +6126,7 @@
       "last_seen": "2026-10-09",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "CECO"
@@ -6150,11 +6164,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CENTA"
@@ -6252,7 +6266,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CHCO"
@@ -6266,7 +6280,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CHRN"
@@ -6392,7 +6406,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CLSK"
@@ -6405,10 +6419,24 @@
       "last_seen": "2026-09-11",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "CMPR"
+    },
+    "NASDAQ|CNXC": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-11-13",
+      "runs_missing": 1,
+      "status": "returned",
+      "terminal_return_pct": null,
+      "ticker": "CNXC"
     },
     "NASDAQ|CNXN": {
       "first_missing": "2026-09-11",
@@ -6433,7 +6461,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "COAG"
@@ -6461,7 +6489,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "COHU"
@@ -6517,7 +6545,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CORZW"
@@ -6559,7 +6587,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CRNX"
@@ -6671,7 +6699,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "DHC"
@@ -6726,7 +6754,7 @@
       "last_seen": "2026-10-09",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "DJT"
@@ -6810,7 +6838,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "DRVN"
@@ -6837,7 +6865,7 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "EA"
@@ -6875,11 +6903,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "EFSC"
@@ -6907,7 +6935,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "EMAT"
@@ -7001,14 +7029,28 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-09-11",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ESTA"
+    },
+    "NASDAQ|ETHA": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-11-27",
+      "runs_missing": 1,
+      "status": "returned",
+      "terminal_return_pct": null,
+      "ticker": "ETHA"
     },
     "NASDAQ|ETOR": {
       "first_missing": "2026-10-23",
@@ -7018,7 +7060,7 @@
       "last_seen": "2026-10-09",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "ETOR"
@@ -7088,7 +7130,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "EZPW"
@@ -7199,7 +7241,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "FIVN"
@@ -7227,7 +7269,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "FLNC"
@@ -7311,7 +7353,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "FRMI"
@@ -7437,7 +7479,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "GENB"
@@ -7535,7 +7577,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "GPCR"
@@ -7563,7 +7605,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "GSHD"
@@ -7576,7 +7618,7 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "GT"
@@ -7618,7 +7660,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "HAPN"
@@ -7730,7 +7772,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "HIMX"
@@ -7800,7 +7842,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "HUBG"
@@ -7842,10 +7884,24 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "HYMC"
+    },
+    "NASDAQ|IBIT": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-11-27",
+      "runs_missing": 1,
+      "status": "returned",
+      "terminal_return_pct": null,
+      "ticker": "IBIT"
     },
     "NASDAQ|IBOC": {
       "first_missing": "2026-10-23",
@@ -7856,7 +7912,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "IBOC"
@@ -7884,7 +7940,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ICHR"
@@ -7968,7 +8024,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "IMOS"
@@ -8010,7 +8066,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "INDV"
@@ -8024,7 +8080,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "INOD"
@@ -8066,7 +8122,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "INTR"
@@ -8108,7 +8164,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "IOSP"
@@ -8150,7 +8206,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "IQMX"
@@ -8192,7 +8248,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "JBLU"
@@ -8220,7 +8276,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KALU"
@@ -8234,7 +8290,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KARD"
@@ -8248,7 +8304,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KARO"
@@ -8259,10 +8315,11 @@
       "group": "NASDAQ",
       "last_price": null,
       "last_seen": "2026-11-13",
-      "reason": "UNKNOWN",
-      "reason_source": null,
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-12-11",
       "runs_missing": 1,
-      "status": "suspected_gone",
+      "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KC"
     },
@@ -8275,7 +8332,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KEEL"
@@ -8289,7 +8346,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KHC"
@@ -8317,7 +8374,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "KLRA"
@@ -8412,10 +8469,11 @@
       "group": "NASDAQ",
       "last_price": null,
       "last_seen": "2026-11-13",
-      "reason": "UNKNOWN",
-      "reason_source": null,
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-12-11",
       "runs_missing": 1,
-      "status": "suspected_gone",
+      "status": "returned",
       "terminal_return_pct": null,
       "ticker": "LASR"
     },
@@ -8428,7 +8486,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "LBRDA"
@@ -8442,7 +8500,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "LBRDK"
@@ -8456,7 +8514,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "LBRDP"
@@ -8470,7 +8528,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "LCID"
@@ -8526,7 +8584,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "LIME"
@@ -8595,7 +8653,7 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "LMAT"
@@ -8703,11 +8761,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "MARA"
@@ -8735,7 +8793,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-11-13",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "MAZE"
@@ -8818,8 +8876,8 @@
       "last_seen": "2026-10-23",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "MCRI"
     },
@@ -8874,7 +8932,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "MESO"
@@ -8898,14 +8956,28 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-08-28",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "MFP"
+    },
+    "NASDAQ|MGRT": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-11-27",
+      "runs_missing": 1,
+      "status": "returned",
+      "terminal_return_pct": null,
+      "ticker": "MGRT"
     },
     "NASDAQ|MIDD": {
       "first_missing": "2026-10-23",
@@ -8943,7 +9015,7 @@
       "last_seen": "2026-08-28",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "MLCO"
@@ -8957,7 +9029,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "MLYS"
@@ -8999,7 +9071,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-11-13",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "MRVI"
@@ -9068,7 +9140,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NAMSW"
@@ -9110,10 +9182,24 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NBTX"
+    },
+    "NASDAQ|NCNO": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-08-14",
+      "runs_missing": 1,
+      "status": "returned",
+      "terminal_return_pct": null,
+      "ticker": "NCNO"
     },
     "NASDAQ|NEO": {
       "first_missing": "2026-11-27",
@@ -9137,7 +9223,7 @@
       "last_seen": "2026-11-13",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "NESR"
@@ -9151,7 +9237,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NEXT"
@@ -9179,7 +9265,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NKTR"
@@ -9221,7 +9307,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NMRK"
@@ -9235,7 +9321,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NN"
@@ -9248,7 +9334,7 @@
       "last_seen": "2026-11-13",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "NOVTU"
@@ -9262,7 +9348,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NRIX"
@@ -9332,7 +9418,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NVCR"
@@ -9346,7 +9432,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NVTS"
@@ -9356,11 +9442,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NWBI"
@@ -9374,7 +9460,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NWCL"
@@ -9387,7 +9473,7 @@
       "last_seen": "2026-11-13",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "NWE"
@@ -9471,7 +9557,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "NYAX"
@@ -9485,7 +9571,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "OCUL"
@@ -9583,7 +9669,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "OPEN"
@@ -9691,11 +9777,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "OXLCZ"
@@ -9806,7 +9892,7 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "PCTTU"
@@ -9834,7 +9920,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PDFS"
@@ -9904,7 +9990,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PGEN"
@@ -9974,7 +10060,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PLPC"
@@ -10002,7 +10088,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 6,
+      "runs_missing": 7,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PLUG"
@@ -10043,7 +10129,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PONY"
@@ -10155,7 +10241,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PRDO"
@@ -10168,7 +10254,7 @@
       "last_seen": "2026-09-11",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "PSKY"
@@ -10182,7 +10268,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PSNY"
@@ -10234,11 +10320,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "PURR"
@@ -10293,7 +10379,7 @@
       "last_seen": "2026-09-11",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "QRVO"
@@ -10307,7 +10393,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "QS"
@@ -10321,7 +10407,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "QUBT"
@@ -10335,7 +10421,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "QURE"
@@ -10349,7 +10435,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RAPP"
@@ -10363,7 +10449,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RARE"
@@ -10489,7 +10575,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RGTIW"
@@ -10585,8 +10671,8 @@
       "last_seen": "2026-10-23",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "ROKU"
     },
@@ -10613,7 +10699,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RUM"
@@ -10627,7 +10713,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RUN"
@@ -10655,7 +10741,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RVMDW"
@@ -10669,7 +10755,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "RXRX"
@@ -10807,7 +10893,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-10-09",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "SDGR"
@@ -10821,7 +10907,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "SEDG"
@@ -10891,7 +10977,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-09-11",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "SHAZ"
@@ -11115,7 +11201,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "SOUN"
@@ -11125,11 +11211,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "SRCE"
@@ -11143,7 +11229,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "SRPT"
@@ -11212,8 +11298,8 @@
       "last_seen": "2026-10-23",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "STNE"
     },
@@ -11366,7 +11452,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "TBBK"
@@ -11380,7 +11466,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "TCBI"
@@ -11393,10 +11479,23 @@
       "last_seen": "2026-07-24",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 8,
+      "runs_missing": 9,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "TDTH"
+    },
+    "NASDAQ|TECH": {
+      "first_missing": "2026-12-11",
+      "first_seen": "2026-07-24",
+      "group": "NASDAQ",
+      "last_price": null,
+      "last_seen": "2026-11-27",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 1,
+      "status": "suspected_gone",
+      "terminal_return_pct": null,
+      "ticker": "TECH"
     },
     "NASDAQ|TEM": {
       "first_missing": "2026-10-23",
@@ -11449,7 +11548,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "TILE"
@@ -11477,7 +11576,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "TMC"
@@ -11687,7 +11786,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "UCTT"
@@ -11743,7 +11842,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "UMBFO"
@@ -11757,7 +11856,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "UNIT"
@@ -11771,7 +11870,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "UPST"
@@ -11785,7 +11884,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "URGN"
@@ -11810,10 +11909,11 @@
       "group": "NASDAQ",
       "last_price": null,
       "last_seen": "2026-10-23",
-      "reason": "UNKNOWN",
-      "reason_source": null,
+      "reason": "fetch_failure",
+      "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
+      "returned_on": "2026-12-11",
       "runs_missing": 2,
-      "status": "suspected_gone",
+      "status": "returned",
       "terminal_return_pct": null,
       "ticker": "VC"
     },
@@ -11924,7 +12024,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-11-13",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "VIR"
@@ -11937,7 +12037,7 @@
       "last_seen": "2026-08-28",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "VISN"
@@ -12020,7 +12120,7 @@
       "last_seen": "2026-08-14",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "VNET"
@@ -12072,11 +12172,11 @@
       "first_seen": "2026-07-24",
       "group": "NASDAQ",
       "last_price": null,
-      "last_seen": "2026-10-09",
+      "last_seen": "2026-11-27",
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "WAFD"
@@ -12089,7 +12189,7 @@
       "last_seen": "2026-09-11",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "WBD"
@@ -12103,7 +12203,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "WERN"
@@ -12117,7 +12217,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 2,
+      "runs_missing": 3,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "WGS"
@@ -12131,7 +12231,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-28",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "WRD"
@@ -12271,7 +12371,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "XNDU"
@@ -12285,7 +12385,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-14",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "XRAY"
@@ -12299,7 +12399,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ZBIO"
@@ -12369,7 +12469,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-27",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "ZYME"

@@ -3230,14 +3230,122 @@
       "min_rows": 30,
       "fit_for_anchoring": true,
       "built_by": "expected_return.build_anchor_table (D-24)"
+    },
+    "NASDAQ:20261211": {
+      "as_of": "20261211",
+      "group": "NASDAQ",
+      "basis": "sector_median",
+      "multiple_by_sector": {
+        "Industrials": "ev_ebitda",
+        "Technology": "fwd_pe",
+        "Consumer Cyclical": "fwd_pe",
+        "Healthcare": "fwd_pe",
+        "Utilities": "ev_ebitda",
+        "Financial Services": "fwd_pe",
+        "Communication Services": "fwd_pe",
+        "Basic Materials": "ev_ebitda",
+        "Energy": "ev_ebitda",
+        "Consumer Defensive": "fwd_pe",
+        "UNKNOWN": "fwd_pe"
+      },
+      "median_by_sector": {
+        "Basic Materials": 18.4525,
+        "Communication Services": 12.5307,
+        "Consumer Cyclical": 17.06,
+        "Consumer Defensive": 19.43,
+        "Energy": 6.1695,
+        "Financial Services": 14.5983,
+        "Healthcare": 18.6259,
+        "Industrials": 15.385,
+        "Technology": 16.9379,
+        "Utilities": 12.8455
+      },
+      "n_by_sector": {
+        "Basic Materials": 6,
+        "Communication Services": 28,
+        "Consumer Cyclical": 52,
+        "Consumer Defensive": 23,
+        "Energy": 8,
+        "Financial Services": 23,
+        "Healthcare": 66,
+        "Industrials": 43,
+        "Technology": 138,
+        "UNKNOWN": 1,
+        "Utilities": 12
+      },
+      "whole_screen_median": {
+        "ev_ebitda": 15.806,
+        "fwd_pe": 17.4833,
+        "price_fcf": 24.2637
+      },
+      "excluded": {
+        "UNKNOWN": "n=1 < ER_ANCHOR_MIN_SECTOR_N=5"
+      },
+      "rows_in": 425,
+      "sanity_filtered": {
+        "fwd_pe": 14,
+        "ev_ebitda": 3
+      },
+      "sanity_bands": {
+        "fwd_pe": [
+          0.0,
+          200.0
+        ],
+        "trailing_pe": [
+          0.0,
+          200.0
+        ],
+        "val_hist_current_pe": [
+          0.0,
+          200.0
+        ],
+        "current_pe": [
+          0.0,
+          200.0
+        ],
+        "price_fcf": [
+          0.0,
+          200.0
+        ],
+        "ev_ebitda": [
+          0.0,
+          60.0
+        ]
+      },
+      "growth_bounds": {
+        "quantile": 66.667,
+        "n_growth": 408,
+        "min_n": 30,
+        "hi_pp": 50.0,
+        "lo_pp": -25.0,
+        "shape": "arctan",
+        "shape_function": "knee + span * (2/pi) * atan(pi * (g - knee) / (2 * span))",
+        "enabled": true,
+        "knee_floor_pp": 15.0,
+        "knee_ceil_pp": 40.0,
+        "downside_basis": "ABSOLUTE \u2014 measured refusal: the lower tercile is positive on 5 of 6 retained frames, so no cross-sectional knee exists below zero",
+        "built_by": "expected_return.build_growth_bounds (ISA-0377)",
+        "quantile_value_pp": 20.983,
+        "knee_pp": 20.983,
+        "knee_state": "INTERIOR",
+        "basis": "CROSS_SECTIONAL",
+        "share_above_knee_pct": 33.33,
+        "share_above_hi_pct": 12.99,
+        "share_below_lo_pct": 1.23,
+        "median_pp": 15.28
+      },
+      "min_sector_n": 5,
+      "min_rows": 30,
+      "fit_for_anchoring": true,
+      "built_by": "expected_return.build_anchor_table (D-24)"
     }
   },
   "latest": {
-    "NASDAQ": "NASDAQ:20261127",
+    "NASDAQ": "NASDAQ:20261211",
     "STOXX600": "STOXX600:20261128",
     "SP500": "SP500:20261204",
     "F250-SPI": "F250-SPI:20261114",
     "MIDCAP400": "MIDCAP400:20261120"
   },
-  "latest_any": "SP500:20261204"
+  "latest_any": "NASDAQ:20261211"
 }
