@@ -47,6 +47,12 @@ from __future__ import annotations
 import csv, os, sys
 from datetime import date, datetime, timedelta
 
+
+def _a2_of(getk):
+    """ISA-1069 B (P10aj R21): the T1 A2 quantity through expected_return.a2_quantity (the one home)."""
+    import expected_return as _er_mod
+    return _er_mod.a2_quantity(None, get=lambda _r, k: getk(k))
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import scoring_config as _cfg
@@ -500,7 +506,8 @@ def evaluate(entry, scored_row=None, ref_date=None):
     overrides = e.get("t1_gate_overrides") or {}
     ns = _num(g("normalised_score"))
     stage = g("revision_stage")
-    er = _num(g("expected_return_12_24m"))
+    er_additive = _num(g("expected_return_12_24m"))
+    er, er_a2_basis = _a2_of(g)                      # ISA-1069 B (P10aj R21): the A2 quantity, one home
     catalyst = catalyst_within_90d(e, ref_date)
     st_state, st_blocked = stage_gate(stage)
     late = late_cycle_flag(g("val_hist_pe_premium_disc"), stage)
@@ -536,6 +543,7 @@ def evaluate(entry, scored_row=None, ref_date=None):
                          "BLOCKED_PARTIAL_ER" if not er_valid else
                          "OK" if (er >= er_floor or catalyst) else "BELOW_FLOOR"),
                "value": er, "floor": er_floor, "catalyst": catalyst,
+               "additive_er": er_additive, "a2_basis": er_a2_basis,
                "er_status": er_status, "er_state": er_state,
                "er_rerate_status": g("er_rerate_status"),
                "partial": er_unmeasured},
@@ -578,6 +586,14 @@ def tier_for(entry, scored_row=None, ref_date=None, detail=None):
 
 
 def _selftest():
+    # ISA-1069 B (P10aj R21): the screen label and evaluate() compare the TERMINAL-CONSISTENT A2 quantity
+    _vz = {"revision_stage": "Stage 2", "expected_return_12_24m": 14.9, "er_a2_terminal": 21.3, "er_status": "measured",
+           "final_status": "CANDIDATE_RANKABLE"}
+    _lab = gate_status_for_screen_row(_vz)[0]
+    assert "E[r]<" not in str(_lab), ("MUST-FIRE ISA-1069 B: additive 14.9 / A2 21.3 must not block on the floor", _lab)
+    _nd = dict(_vz, er_a2_terminal=None, er_growth=12.0, er_rerate=0.0, expected_return_12_24m=12.0)
+    _lab2 = gate_status_for_screen_row(_nd)[0]
+    assert "E[r]<" in str(_lab2), ("NEGATIVE ISA-1069 B: no dividend, no re-rate -> unchanged (blocked below the floor)", _lab2)
     ref = date(2026, 7, 15)
     # ISA-0616: every positive case needs THIS run's valid snapshot (the scored row). SNAP is a
     # synthetic current snapshot under the declared CURRENT scoring definition, dated `ref`.
@@ -749,7 +765,7 @@ def gate_status_for_screen_row(row, get=None):
     g = get or (lambda r, k: r.get(k))
     stage = g(row, "revision_stage")
     _st_state, st_blocked = stage_gate(stage)
-    er = _num(g(row, "expected_return_12_24m"))
+    er, _a2b = _a2_of(lambda k: g(row, k))         # ISA-1069 B (P10aj R21): the A2 quantity, one home
     er_floor = _policy_derived("ER_DEPLOY_FLOOR")   # ISA-0432: no literal fallback
     late = late_cycle_flag(_num(g(row, "val_hist_pe_premium_disc")), stage)
     reasons = []

@@ -264,6 +264,7 @@ REHEARSAL_REL = os.path.join("Dashboard", "state", "system_acceptance_rehearsal.
 REHEARSAL_VALID_DAYS = 8        # one weekly Friday cycle plus a day's slack; an older rehearsal is not evidence about this week
 RENEWAL_GRACE_DAYS = 3          # the renewal owed after an intersecting promotion: WARN inside this window, ERROR after it
 REHEARSAL_BUDGET_S = 150        # one host call (180 s ceiling) - the rehearsal resumes across calls
+SUITE_FULL_TIMEOUT_S = 170      # ISA-1083: a suite cut by a SHORTER timeout is not a verdict - it is re-run next call
 
 
 def rehearse(root: str = HERE, budget_s: float = REHEARSAL_BUDGET_S, runner=None, today=None) -> dict:
@@ -288,13 +289,15 @@ def rehearse(root: str = HERE, budget_s: float = REHEARSAL_BUDGET_S, runner=None
         if runner is not None:
             ok, out = runner(name)
         else:
+            _to = min(SUITE_FULL_TIMEOUT_S, max(30, int(budget_s - (time.time() - t0)) + 20))
             try:
                 r = subprocess.run([sys.executable] + argv, cwd=root, capture_output=True, text=True,
-                                   timeout=max(30, int(budget_s - (time.time() - t0)) + 20),
-                                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+                                   timeout=_to, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
                 out = (r.stdout or "") + (r.stderr or "")
                 ok = (token in out) and r.returncode == 0
             except subprocess.TimeoutExpired:
+                if _to < SUITE_FULL_TIMEOUT_S:
+                    break               # ISA-1083: cut by this call's remaining budget - NOT stored; the next call re-runs it
                 out, ok = "TIMEOUT", False
         doc["suites"][name] = {"pass": ok, "tail": out[-400:], "at": time.time()}
     if len(doc["suites"]) == len(SUITES):
@@ -553,6 +556,27 @@ def _selftest_0995() -> list:
         hr = acceptance_health(d, today=datetime.date(2026, 12, 18), _cur={"state": "CURRENT"}, _receipt={})
         ok("⚑ ISA-0995 L5 MUST-FIRE: a REJECTED latest record is an ERROR naming the failed check",
            hr["state"] == "ERROR" and "campaign" in hr["findings"][0]["message"])
+        # ISA-1083 (P10ai R20): a suite cut by the remaining budget is not a FAIL
+        import types as _types
+        _sub0 = subprocess.run
+        _seen = []
+        def _fake_run(argv, **kw):
+            _seen.append(kw.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        d2 = tempfile.mkdtemp(prefix="sa1083_")
+        os.makedirs(os.path.join(d2, "Dashboard", "state"))
+        try:
+            subprocess.run = _fake_run
+            rc = rehearse(d2, budget_s=10, today=datetime.date(2026, 12, 13))
+            ok("⚑ ISA-1083 MUST-FIRE: a suite cut by a budget-shortened timeout is NOT stored and the rehearsal stays RUNNING",
+               rc["state"] == "RUNNING" and not rc["suites"] and _seen and _seen[0] < SUITE_FULL_TIMEOUT_S)
+            _seen.clear()
+            rf = rehearse(d2, budget_s=1e9, today=datetime.date(2026, 12, 13))
+            ok("ISA-1083 NEGATIVE CONTROL: a timeout at the FULL suite ceiling is still a FAIL (TIMEOUT)",
+               rf["state"] == "FAIL" and all(v["tail"] == "TIMEOUT" for v in rf["suites"].values())
+               and set(_seen) == {SUITE_FULL_TIMEOUT_S})
+        finally:
+            subprocess.run = _sub0
     finally:
         rg.verify_live = _o
     return fails

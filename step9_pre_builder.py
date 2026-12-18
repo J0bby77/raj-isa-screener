@@ -1521,7 +1521,7 @@ def main():
     _ER_FLOOR = _policy_derived("ER_DEPLOY_FLOOR", _cfg)   # ISA-0432: no literal fallback
 
     def _er_floor_status(entry: dict):
-        e = entry.get("expected_return_12_24m")
+        e = _er.a2_quantity(entry)[0]          # ISA-1069 B (P10aj R21): the A2 quantity, one home
         if e is None:
             return "unmeasured"          # NOT "fail" — we could not look, which is different
         return "pass" if e >= _ER_FLOOR else "fail"
@@ -1529,7 +1529,7 @@ def main():
     def _er_binding(entry: dict):
         """Which TERM puts the name below the floor. A name failing on falling forward earnings
         is a different proposition from one failing on a de-rate assumption."""
-        e = entry.get("expected_return_12_24m")
+        e = _er.a2_quantity(entry)[0]          # ISA-1069 B (P10aj R21)
         if e is None or e >= _ER_FLOOR:
             return None
         g, r = entry.get("er_growth"), entry.get("er_rerate")

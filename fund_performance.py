@@ -828,7 +828,9 @@ def nav_series_for(sedol, u, refresh=False, with_state=False):
 NAV_DOOR_CONSUMERS = {
     "fund_performance": "WINDOWS 1m/3m/6m/1y/3y/5y/10y trailing to the calendar as_of (MIN_COVERAGE 98%); nav_freshness = newest point",
     "fund_action_stack": "monthly month-end returns: last 60 (5y) and 36 (3y) months for mean/stddev, correlation >= 24 months; FRS returns via fund_performance()",
-    "holding_period_return": "point lookups: NAV on/before each transfer date (<= 7 days back)",
+    "holding_period_return": "point lookups: NAV on/before each transfer date (<= 7 days back); INC classes via unit_price_at (ISA-0946)",
+    "capital_destination": "monthly month-end levels over the full held depth (regime coverage, _load_sleeve) and daily levels (_fund_levels, weekly swap sigma) - ISA-0945",
+    "fund_expected_return": "monthly month-end returns over the full held depth for sigma_fund (SIGMA_MIN_MONTHS) - ISA-0945",
     "benchmark_registry": "monthly returns over the full held depth, split in two halves (DRIFT_MIN_MONTHS 48); noise floors were measured on this depth",
     "fund_learning": "monthly panel over the full held depth; rolling 36-month windows (ROLLING_WINDOW_M) for T4 calibration",
     "whole_book_risk": "weekly last-NAV-of-week levels over the common whole-book window",
@@ -851,9 +853,7 @@ NAV_DOOR_EXEMPT = {
 # Readers that open nav_cache/*.csv FILES directly (not a call above). Their bytes are migrated in place by the
 # cache's declared writer, but they bypass provenance - owned by ISA-0945, listed so they are visible, not silent.
 NAV_DOOR_DIRECT_READERS = {
-    "capital_destination.py": "ISA-0945: _load_sleeve (regime coverage) / _fund_levels read nav_cache/<symbol>.csv",
-    "fund_expected_return.py": "ISA-0945: sigma_fund reads the nav_cache glob by stem",
-    "whole_book_risk.py": "ISA-0945: _nav_stamp (mtime cache-invalidation stamp only, no values)",
+    "whole_book_risk.py": "not a reader (ISA-0945 R7.10, P10ak R22): _nav_stamp is an mtime cache-invalidation stamp, no values",
     "isa_tree_scope.py": "not a reader: lists nav_cache as a non-source directory",
 }
 
@@ -901,6 +901,53 @@ def door_callsite_audit(root=None):
 
 
 # ---------------------------------------------------------------- maths
+def nav_cached(u) -> bool:
+    """ISA-0945 (P10ak R22): does the door hold a series for this class WITHOUT fetching (a declared local series, or a
+    cache file for its symbol)? The router/E[r] readers use the door only where it would not reach the network."""
+    if (u or {}).get("local_series"):
+        return True
+    sym = (u or {}).get("yf_symbol") or (u or {}).get("isin")
+    return bool(sym) and os.path.exists(os.path.join(CACHE_DIR, "%s.csv" % str(sym).replace("/", "_")))
+
+
+def unit_price_at(sedol, u, on_date, max_back_days=7, point_fetch=None):
+    """ISA-0946 (P10ak R22): THE unit-price view for a POINT valuation (the traded price on a date), distinct from the
+    RETURN basis the door serves. ACC class or declared local series: the door's own series (raw close IS the unit
+    price). INC class: its RAW close via a provenance-recorded point lookup (auto_adjust=False, a short window), because
+    the INC series is dividend-reinvested and a past point sits below the traded price by later distributions.
+    -> {state OK|UNAVAILABLE, date, price, basis, source, why}. Never a silent fallback to the adjusted series."""
+    a = str((u or {}).get("acc_or_inc") or "").strip().lower()
+    if a != "inc" or (u or {}).get("local_series"):
+        try:
+            hit = _nav_on_or_before(nav_series_for(sedol, u), on_date, max_back_days=max_back_days)
+        except Exception as exc:                                        # noqa: BLE001
+            return {"state": "UNAVAILABLE", "why": "NAV door refused %s: %s: %s" % (sedol, type(exc).__name__, exc)}
+        if not hit:
+            return {"state": "UNAVAILABLE", "why": "no NAV within %dd on/before %s" % (max_back_days, on_date)}
+        return {"state": "OK", "date": hit[0], "price": hit[1], "basis": "raw_close" if a == "acc" else "declared_local_series",
+                "source": "nav_series_for (door)"}
+    sym = (u or {}).get("yf_symbol")
+    if not sym:
+        return {"state": "UNAVAILABLE", "why": "INC class %s has no yf_symbol for a raw-close point lookup" % sedol}
+
+    def _yf_point(symbol, d0, d1):
+        import yfinance as yf
+        h = yf.Ticker(symbol).history(start=str(d0), end=str(d1), auto_adjust=False)["Close"]
+        return [((i.date() if hasattr(i, "date") else dt.date.fromisoformat(str(i)[:10])), float(v)) for i, v in h.items()
+                if v == v and v > 0]
+    try:
+        pts = sorted((point_fetch or _yf_point)(sym, on_date - dt.timedelta(days=max_back_days + 3), on_date + dt.timedelta(days=1)))
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "UNAVAILABLE", "why": "raw-close point lookup failed for %s: %s: %s" % (sym, type(exc).__name__, exc)}
+    pts = [p for p in pts if p[0] <= on_date and (on_date - p[0]).days <= max_back_days]
+    if not pts:
+        return {"state": "UNAVAILABLE", "why": "no raw close within %dd on/before %s for %s" % (max_back_days, on_date, sym)}
+    d, v = pts[-1]
+    return {"state": "OK", "date": d, "price": v / _scale_for(u), "basis": "raw_close",
+            "source": "yfinance %s auto_adjust=False point lookup (provider %s, fetched %s)" % (
+                sym, _provider_version(), dt.datetime.now().isoformat(timespec="seconds"))}
+
+
 def _nav_on_or_before(series, target, max_back_days=10):
     lo, hi = 0, len(series) - 1
     best = None
@@ -1581,6 +1628,16 @@ def _selftest():
         shutil.rmtree(_tmp948, ignore_errors=True)
     _held = _hold_depth([(D(2013, 1, 2), 1.0), (D(2016, 8, 5), 2.0), (D(2026, 11, 1), 3.0)], [(D(2016, 8, 5), 2.0)])
     ok("ISA-0948 NEGATIVE CONTROL: a refresh returning 2013+ history is cut back to the cache start", _held[0][0] == D(2016, 8, 5), _held[:1])
+    # ISA-0946 (P10ak R22): the unit-price view (offline - injected point lookup)
+    _u946 = {"acc_or_inc": "inc", "yf_symbol": "SMT.L", "price_unit": "GBp"}
+    _r946 = unit_price_at("SMT", _u946, dt.date(2025, 5, 1),
+                          point_fetch=lambda s, a, b: [(dt.date(2025, 4, 30), 899.8), (dt.date(2025, 5, 1), 922.0)])
+    ok("MUST-FIRE ISA-0946: an INC class's point price is its RAW close (traded price), pence scaled, provenance named",
+       _r946["state"] == "OK" and abs(_r946["price"] - 9.22) < 1e-9 and _r946["basis"] == "raw_close" and "auto_adjust=False" in _r946["source"], _r946)
+    _f946 = unit_price_at("SMT", _u946, dt.date(2025, 5, 1), point_fetch=lambda s, a, b: 1 / 0)
+    ok("NEGATIVE CONTROL ISA-0946: a failed point lookup is UNAVAILABLE, never a silent adjusted-series value", _f946["state"] == "UNAVAILABLE", _f946)
+    _o946 = unit_price_at("SMT", _u946, dt.date(2025, 5, 1), point_fetch=lambda s, a, b: [(dt.date(2025, 4, 1), 900.0)])
+    ok("ISA-0946: a raw close older than the look-back is UNAVAILABLE", _o946["state"] == "UNAVAILABLE", _o946)
     print("fund_performance selftest: %d FAIL(s)" % len(fails))
     return len(fails)
 

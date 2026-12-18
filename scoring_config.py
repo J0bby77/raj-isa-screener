@@ -357,6 +357,12 @@ ER_CALLSITE_MANIFEST = {
     # ISA-0740 (24-Sep-2026): reads method_id() only, to detect an E[r] method change against a
     # frozen underwriting case. Computes no E[r], takes no anchor table.
     "execution_ceiling.py":       "OBSERVER — reads expected_return.method_id(); computes no E[r]",
+    # ISA-1069 B (P10aj R21, 14-Dec-2026): the T1 A2 quantity has ONE home, expected_return.a2_quantity. These two
+    # CONSUME it on stamped fields (t1_gates: the er gate and the screen label; horizon_value: the near-miss selector
+    # and the A2 monitor); neither computes an E[r] nor takes an anchor table. (The 09-Aug note below that t1_gates
+    # does not import the module is superseded for this one reader.)
+    "t1_gates.py":                "CONSUMER — reads expected_return.a2_quantity() on stamped fields; computes no E[r]",
+    "horizon_value.py":           "CONSUMER — reads expected_return.a2_quantity() for the A2 near-miss band/monitor; computes no E[r]",
 }
 # ⚑ THREE MODULES THE SPEC LISTED THAT DO **NOT** IMPORT `expected_return`, verified by AST
 # 09-Aug-2026 — and the manifest records the truth, not the spec:
@@ -990,7 +996,13 @@ LISTING_POLICY_ACTIVE = True
 # declaration with a reason) - never by inference. Not referenced by any scoring function, so this
 # block does not move the identity it records.
 SCORE_DEFINITIONS = {
-    "f7ae850fcaee28d2": {"id": "SD-2026-12-08", "status": "CURRENT", "since": "2026-12-08",
+    "f534a669ee374cba": {"id": "SD-2026-12-14", "status": "CURRENT", "since": "2026-12-14",
+                         "basis": "P10aj R21 (ISA-1069 B, Raj 10-Dec; ISA-0987): the scored row (score_part_b) additionally CAPTURES the provider dividend yield (dividend_yield_pct, percent, unit-guarded, typed dividend_yield_status) and the scored listing's venue (scoring_venue_exchange / scoring_venue_status, ISA-0588 shape). Neither is scored. MEASURED 14-Dec-2026: identical provider inputs for 12 live names (VZ GSK.L NESN.SW AAPL CRWD MU SGE.L VOW3.DE ZBH ROG.SW BME.L ACN) through _score_ticker under SD-2026-12-13 (LIVE bytes) and this definition: 2520 scored values identical (1013 non-null), 0 differences; only the new capture fields are added (_P10_work/p10aj/sd_measure_*_14Dec2026.json). Declared compatible with SD-2026-12-13 on that measurement",
+                         "compatible_with": ["600f7d5279d8fb07"]},
+    "600f7d5279d8fb07": {"id": "SD-2026-12-13", "status": "HISTORICAL", "since": "2026-12-13", "until": "2026-12-13",
+                         "basis": "P10ai R20 (ISA-1071, Raj 13-Dec 'Derived, typed'): EPS and share series read through ONE home screener_core.eps_share_series - reported income-statement rows first (unchanged where present); when the provider carries none (Dec-2026 Yahoo shape: no EPS / average-share rows), EPS = Net Income to common / period-end Ordinary Shares Number and shares = Ordinary Shares Number, typed on the row (eps_series_basis / shares_series_basis / val_hist_eps_basis). NOT declared compatible with SD-2026-12-08: on the 04-Dec / 11-Dec frames eps_cagr and share_count_change resolved on 0 names and now resolve - scores differ by up to the 4 Part A points of the two metrics and through val_hist",
+                         "compatible_with": []},
+    "f7ae850fcaee28d2": {"id": "SD-2026-12-08", "status": "HISTORICAL", "since": "2026-12-08", "until": "2026-12-12",
                          "basis": "P10ac R14 (ISA-1031/ISA-1062): PRICE_MOM_BLEND read by ONE reader (screener_core.price_mom_blend, no literal default, typed refusal) in compute_forward_axis and apply_cross_sectional_momentum; execution mark in _score_ticker. Semantics unchanged: on the frozen 04-Dec SP500 frame (311 rows) apply_cross_sectional_momentum restamps forward_axis_score and score_f_price_mom_blend IDENTICALLY under both definitions; changed functions exactly _score_ticker, apply_cross_sectional_momentum, compute_forward_axis + new price_mom_blend; referenced constants identical. Declared compatible with SD-2026-10-24 on that measurement",
                          "compatible_with": ["de45dba8e650227c"]},
     "de45dba8e650227c": {"id": "SD-2026-10-24", "status": "HISTORICAL", "since": "2026-10-24", "until": "2026-12-07",

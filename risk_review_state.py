@@ -175,6 +175,46 @@ def standing_authority(constraint: str = SEVERE, root: str = HERE, policy: Optio
     return dict(base, state="VALID")
 
 
+ATTRIBUTION_RECONCILE_GBP = 1.0     # ISA-0967: the four components must sum to the published change within GBP 1
+
+
+def attribute_change(ref: dict, now: dict, trades_gbp: Optional[dict] = None) -> dict:
+    """ISA-0967 (P10ak R22): post-loss value = sum_i v_i (1 - f_i) + cash. With v0/f0 at grant, v1/f1 now and T_i the net
+    GBP traded into holding i since the grant (buy +, sell -):
+      model  = sum_i v0_i (f0_i - f1_i)            (the severe fall assumption changed)
+      trades = sum_i T_i (1 - f1_i)                (money moved in/out of holdings, at today's fall)
+      market = sum_i (v1_i - v0_i - T_i)(1 - f1_i) (price moves)
+      cash   = c1 - c0
+    which sums exactly to the change; it is checked against the published total within ATTRIBUTION_RECONCILE_GBP.
+    Needs `per_holding` {id: {value_gbp, fall_pct}} and `cash_gbp` on BOTH sides, else UNATTRIBUTABLE (typed)."""
+    p0, p1 = (ref or {}).get("per_holding"), (now or {}).get("per_holding")
+    if not isinstance(p0, dict) or not isinstance(p1, dict) or (ref or {}).get("cash_gbp") is None or (now or {}).get("cash_gbp") is None:
+        return {"state": "UNATTRIBUTABLE_NO_GRANT_BASELINE",
+                "why": ("the grant reference%s carries no per-holding severe losses and cash - the split needs them at BOTH "
+                        "points; attributable from the first grant/reference that stores them (ISA-0967)"
+                        % ("" if isinstance(p0, dict) else " (01-Nov migrated grant: post-loss total only)"))}
+    T = {k: float(v) for k, v in (trades_gbp or {}).items()}
+    model = trades = market = 0.0
+    for k in sorted(set(p0) | set(p1) | set(T)):
+        v0, f0 = float((p0.get(k) or {}).get("value_gbp") or 0.0), float((p0.get(k) or {}).get("fall_pct") or 0.0) / 100.0
+        v1, f1 = float((p1.get(k) or {}).get("value_gbp") or 0.0), float((p1.get(k) or {}).get("fall_pct") or 0.0) / 100.0
+        t = T.get(k, 0.0)
+        model += v0 * (f0 - f1)
+        trades += t * (1.0 - f1)
+        market += (v1 - v0 - t) * (1.0 - f1)
+    cash = float(now["cash_gbp"]) - float(ref["cash_gbp"])
+    total = model + trades + market + cash
+    pub = None
+    if now.get("post_loss_gbp") is not None and ref.get("post_loss_gbp") is not None:
+        pub = float(now["post_loss_gbp"]) - float(ref["post_loss_gbp"])
+    rec = pub is not None and abs(total - pub) <= ATTRIBUTION_RECONCILE_GBP
+    return {"state": "ATTRIBUTED" if rec else "UNRECONCILED",
+            "trades_gbp": round(trades, 2), "market_gbp": round(market, 2), "cash_gbp": round(cash, 2),
+            "model_gbp": round(model, 2), "sum_gbp": round(total, 2), "published_change_gbp": None if pub is None else round(pub, 2),
+            "why": None if rec else "components sum to %.2f vs the published change %s (tolerance GBP %.0f)" % (
+                total, pub, ATTRIBUTION_RECONCILE_GBP)}
+
+
 def appetite_permission(guard: Optional[dict], receipt_id: Optional[str], *, decision_approval: Optional[dict] = None,
                         root: str = HERE, authority: Optional[dict] = None) -> dict:
     """THE one answer to 'may this plan's appetite REVIEW proceed?'.
@@ -190,9 +230,14 @@ def appetite_permission(guard: Optional[dict], receipt_id: Optional[str], *, dec
     cum = None
     ref = sa.get("accepted_reference") or {}
     if sel.get("post_loss_gbp") is not None and ref.get("post_loss_gbp") is not None:
+        _att967 = attribute_change(ref, sel, sel.get("trades_since_grant_gbp"))
         cum = {"post_loss_gbp_now": sel.get("post_loss_gbp"), "post_loss_gbp_at_grant": ref.get("post_loss_gbp"),
                "change_since_grant_gbp": round(float(sel["post_loss_gbp"]) - float(ref["post_loss_gbp"]), 2),
-               "attribution": "UNATTRIBUTED (trade/market/cash/model split not yet built - ISA-0967)"}
+               "attribution": (("ATTRIBUTED: trades GBP %.2f, market GBP %.2f, cash GBP %.2f, model GBP %.2f (reconciled "
+                                "within GBP %.0f)" % (_att967["trades_gbp"], _att967["market_gbp"], _att967["cash_gbp"],
+                                                       _att967["model_gbp"], ATTRIBUTION_RECONCILE_GBP))
+                               if _att967["state"] == "ATTRIBUTED" else "%s - %s" % (_att967["state"], _att967["why"])),
+               "attribution_detail": _att967}
     if STANDING_AUTHORITY_ENFORCED and sa.get("state") == "VALID":
         return {"state": "STANDING_AUTHORITY", "authority_id": sa.get("authority_id"), "granted_on": sa.get("granted_on"),
                 "words": sa.get("words"), "cumulative": cum,
@@ -317,6 +362,21 @@ def _selftest(verbose: bool = True) -> int:
            standing_authority(SEVERE, tmp)["state"] == "CORRUPT")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # ISA-0967 (P10ak R22): the split reconciles by construction; a no-trade month attributes zero to trades
+    _r967 = {"post_loss_gbp": 90.0 * 0.6 + 50.0 * 0.5 + 10.0, "cash_gbp": 10.0,
+             "per_holding": {"A": {"value_gbp": 90.0, "fall_pct": 40.0}, "B": {"value_gbp": 50.0, "fall_pct": 50.0}}}
+    _n967 = {"post_loss_gbp": 120.0 * 0.6 + 40.0 * 0.45 + 15.0, "cash_gbp": 15.0,
+             "per_holding": {"A": {"value_gbp": 120.0, "fall_pct": 40.0}, "B": {"value_gbp": 40.0, "fall_pct": 55.0}}}
+    _a967 = attribute_change(_r967, _n967, {"A": 20.0})
+    ok("MUST-FIRE ISA-0967: the trade/market/cash/model split reconciles to the published change within GBP 1",
+       _a967["state"] == "ATTRIBUTED" and abs(_a967["sum_gbp"] - _a967["published_change_gbp"]) <= 1.0
+       and _a967["trades_gbp"] == 12.0 and _a967["cash_gbp"] == 5.0, _a967)
+    _z967 = attribute_change(_r967, _n967, {})
+    ok("NEGATIVE CONTROL ISA-0967: a no-trade month attributes ZERO to trades", _z967["trades_gbp"] == 0.0, _z967)
+    ok("ISA-0967: no per-holding grant baseline -> UNATTRIBUTABLE_NO_GRANT_BASELINE (typed, never a guess)",
+       attribute_change({"post_loss_gbp": 88155.28}, _n967)["state"] == "UNATTRIBUTABLE_NO_GRANT_BASELINE")
+    _bad967 = dict(_n967, post_loss_gbp=_n967["post_loss_gbp"] + 50.0)
+    ok("ISA-0967: a split that does not reconcile is UNRECONCILED, named", attribute_change(_r967, _bad967, {"A": 20.0})["state"] == "UNRECONCILED")
     if verbose:
         print("risk_review_state selftest: %d FAIL" % len(fails))
     return len(fails)

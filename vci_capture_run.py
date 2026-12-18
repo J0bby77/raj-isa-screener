@@ -26,6 +26,23 @@ Exit 2 is the condition that previously went undetected. It is loud on purpose.
 from __future__ import annotations
 import argparse, json, os, sys
 
+def _doc_run_date(path):
+    """ISA-1080 (P10ai R20): the run document's own run_date (vci_run_<m>.json carries it at the top level)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return (d.get("run_date") or None) if isinstance(d, dict) else None
+    except Exception:                                                   # noqa: BLE001 - absent -> None (then refused per row)
+        return None
+
+
+def resolve_run_date(row, cli_run_date=None, doc_run_date=None):
+    """ISA-1080: --run-date, else the row's own NON-NULL run_date, else the run document's. None -> the row is REFUSED:
+    VL.capture's setdefault never replaced an explicit null, so Oct/Nov/Dec 2026 rows were keyed (None, ticker) and a
+    later null-keyed capture could overwrite another month's row for the same ticker."""
+    return cli_run_date or (row.get("run_date") or None) or doc_run_date or None
+
+
 def _load_any(path):
     with open(path, encoding="utf-8") as fh:
         d = json.load(fh)
@@ -43,6 +60,9 @@ def main():
     ap.add_argument("--isa-dir", default=os.path.dirname(os.path.abspath(__file__)))
     ap.add_argument("--run-date", default=None, help="ISO date; defaults to each row's own or today")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--selftest", action="store_true")
+    if "--selftest" in sys.argv:
+        return _selftest()
     a = ap.parse_args()
 
     sys.path.insert(0, a.isa_dir)
@@ -66,13 +86,18 @@ def main():
         return 0
 
     captured = 0
+    _doc_rd = _doc_run_date(a.input)
+    _undated = [r.get("ticker") for r in items if r.get("ticker") and not resolve_run_date(r, a.run_date, _doc_rd)]
+    if _undated:                                                        # ISA-1080: never write a (None, ticker) key
+        print("REFUSED: no run_date for %s (no --run-date, no row run_date, no run_date in %s) - nothing written"
+              % (_undated[:10], a.input), file=sys.stderr)
+        return 1
     for r in items:
         if not r.get("ticker"):
             print(f"  SKIP row without ticker: {str(r)[:80]}", file=sys.stderr)
             continue
         obs = dict(r)
-        if a.run_date:
-            obs["run_date"] = a.run_date
+        obs["run_date"] = resolve_run_date(r, a.run_date, _doc_rd)
         VL.capture(obs, store)
         captured += 1
 
@@ -97,6 +122,30 @@ def main():
         print(f"WARNING: verify_stores status={v.get('status')} notes={v.get('notes')}",
               file=sys.stderr)
     return 0
+
+def _selftest():
+    """ISA-1080 (P10ai R20) - offline."""
+    assert resolve_run_date({"ticker": "QBTS", "run_date": None}, None, "2026-12-13") == "2026-12-13", \
+        "MUST-FIRE ISA-1080: an explicit null row run_date takes the run document's date"
+    assert resolve_run_date({"ticker": "QBTS", "run_date": "2026-11-08"}, None, "2026-12-13") == "2026-11-08", \
+        "NEGATIVE CONTROL ISA-1080: a row's own date is kept"
+    assert resolve_run_date({"ticker": "QBTS", "run_date": None}, "2026-12-14", "2026-12-13") == "2026-12-14", \
+        "NEGATIVE CONTROL ISA-1080: --run-date wins"
+    assert resolve_run_date({"ticker": "QBTS", "run_date": None}, None, None) is None, \
+        "MUST-FIRE ISA-1080: no date anywhere -> None (the CLI refuses; never a (None, ticker) key)"
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "vci_run_x.json")
+        json.dump({"run_date": "2026-12-13", "candidates": [{"ticker": "QBTS", "run_date": None}]}, open(p, "w"))
+        assert _doc_run_date(p) == "2026-12-13" and _load_any(p)[0]["ticker"] == "QBTS", "the run document's date is read"
+        p2 = os.path.join(td, "list.json"); json.dump([{"ticker": "X"}], open(p2, "w"))
+        assert _doc_run_date(p2) is None, "a bare list carries no document date"
+    src = open(os.path.abspath(__file__), encoding="utf-8").read()
+    assert 'obs["run_date"] = resolve_run_date(r, a.run_date, _doc_rd)' in src and "if _undated:" in src, \
+        "WIRING ISA-1080: every captured row is dated through resolve_run_date and undated rows refuse the run"
+    print("vci_capture_run selftest: 0 failures (ISA-1080)")
+    return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

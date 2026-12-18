@@ -339,8 +339,11 @@ def donor_order(portfolio=None, universe=None, ranking=None, policy=None, frs_by
 
 
 def recall(amount_gbp: float, *, portfolio=None, universe=None, ranking=None, policy=None,
-           stock_is_usd=True, honour_freeze=True, ledger_path=None, brake=None, incoming=None) -> dict:
-    """-> the donor plan for GBP `amount_gbp` of stock capital, or the REFUSAL, with its reason."""
+           stock_is_usd=True, honour_freeze=True, ledger_path=None, brake=None, incoming=None,
+           excluded_donors=None) -> dict:
+    """-> the donor plan for GBP `amount_gbp` of stock capital, or the REFUSAL, with its reason.
+    ISA-0971 (P10ak R22): `excluded_donors` (sedols the Active sell-off LOCAL leg restricts) are never planned; each is
+    named in `excluded_donors` on the result."""
     if not ENABLED:
         return {"state": "DISABLED", "reason": "waiting_room.ENABLED is False (R4.13)"}
     tw = policy or json.load(open(HERE / "target_weights.json"))
@@ -393,11 +396,15 @@ def recall(amount_gbp: float, *, portfolio=None, universe=None, ranking=None, po
         return out
 
     # ── build the plan: PARKED lots first, then the reversed ranking ──────────────────────────
+    _ex971 = set(excluded_donors or ())
+    out["excluded_donors"] = sorted(_ex971)
     remaining, plan = round(amount_gbp, 2), []
     for pool in ("parked_gbp", "sellable_to_band_low_gbp"):
         for d in order["donors"]:
             if remaining <= 0.005:
                 break
+            if d["sedol"] in _ex971:                                  # ISA-0971: a locally restricted donor is never sold
+                continue
             already = sum(p["gbp"] for p in plan if p["sedol"] == d["sedol"])
             head = max(min(d[pool], d["sellable_to_band_low_gbp"]) - already, 0.0)
             if head <= 0.005:
@@ -653,6 +660,22 @@ def selftest(verbose=True) -> int:
     tw3["scaling_freeze"].pop("basis", None)
     ck("an ACTIVE freeze with NO declared basis REFUSES the recall (R4.3 — never PASS)",
        freeze_state(tw3)["state"] == "REFUSED")
+
+    # ── ISA-0971 (P10ak R22): an excluded donor is never in the plan; the others still fund ─────────────────────
+    _m971 = sys.modules[__name__]
+    _do971 = _m971.donor_order
+    try:
+        _m971.donor_order = lambda *a, **k: {"state": "OK", "unranked": [], "donors": [
+            {"sedol": "RESTR", "parked_gbp": 0.0, "sellable_to_band_low_gbp": 9000.0, "donor_rank": 1, "weight_pct": 9.0, "band_low_pct": 5.0},
+            {"sedol": "FREE", "parked_gbp": 0.0, "sellable_to_band_low_gbp": 9000.0, "donor_rank": 2, "weight_pct": 9.0, "band_low_pct": 5.0}]}
+        _r971 = recall(4000.0, excluded_donors={"RESTR"})
+        ck("⚑ ISA-0971 MUST-FIRE: a restricted donor is never in the recall plan (named on the result)",
+           all(p["sedol"] != "RESTR" for p in _r971.get("plan") or []) and _r971.get("excluded_donors") == ["RESTR"])
+        _n971 = recall(4000.0)
+        ck("ISA-0971 NEGATIVE CONTROL: with no exclusion the first-ranked donor is used, and an unrestricted donor still funds",
+           (_n971.get("plan") or [{}])[0].get("sedol") == "RESTR" and any(p["sedol"] == "FREE" for p in _r971.get("plan") or []))
+    finally:
+        _m971.donor_order = _do971
 
     # ── R4.13 rollback ───────────────────────────────────────────────────────────────────────
     global ENABLED

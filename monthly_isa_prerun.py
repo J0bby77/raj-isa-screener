@@ -3041,6 +3041,29 @@ def _prerun_phase_a2(_ctx):
                         "fund's freshness is typed in fund_action_stack.nav_freshness (ISA-0869)"
                         % (type(_e604).__name__, _e604))
         _mf_measure(status="DEGRADED", note="refresh raised: %s" % type(_e604).__name__)
+    # ── Step 6.04b - comparator series refresh (ISA-1084, P10am R24, Raj 16-Dec-2026) ───────────────────────────────
+    #   bench_cache had frozen at a PARTIAL Aug-2026 bar with no writer, so drift / T4 / FRS alpha stopped there. The ONE
+    #   writer (benchmark_registry.refresh_bench_cache) brings every series to the last complete month; the freshness of
+    #   every declared comparator is typed and carried INSIDE fund_nav_freshness (no new summary key). Before 6.05 / 6.09.
+    try:
+        import benchmark_registry as _br604
+        _rd604 = run_date if isinstance(run_date, dt_date) else dt_date.today()
+        _bc604 = _br604.refresh_bench_cache(_rd604, budget_s=30.0)
+        _cf604 = _br604.comparator_freshness(_rd604)
+        if isinstance(summary.get("fund_nav_freshness"), dict):
+            summary["fund_nav_freshness"]["comparators"] = {
+                "refresh_counts": _bc604.get("counts"), "secs": _bc604.get("secs"),
+                "expected_last": _cf604.get("expected_last"), "state": _cf604.get("state"),
+                "stale": _cf604.get("stale"), "item": "ISA-1084"}
+        for _s604 in _cf604.get("stale") or []:
+            warnings.append("Step 6.04b COMPARATOR STALE: %s last month %s (%s month(s) behind %s) - used by %s; drift, T4 "
+                            "and FRS alpha for these funds end at that month (ISA-1084)"
+                            % (_s604["ticker"], _s604["last"], _s604["months_behind"], _cf604.get("expected_last"),
+                               ", ".join(_s604["used_by"])))
+        print("  comparators: %s, freshness %s (%.1fs)" % (_bc604.get("counts"), _cf604.get("state"), _bc604.get("secs") or 0))
+    except Exception as _e604b:                                         # noqa: BLE001
+        warnings.append("Step 6.04b comparator refresh FAILED (%s: %s) - drift and T4 read the cached comparator series "
+                        "(ISA-1084)" % (type(_e604b).__name__, _e604b))
     # ── ISA-0127: the closed-end trust's NAV from its own daily RNS, recorded as a MATCHED pair with the same-date
     #    unadjusted close (trust_discount.capture_rns; content-keyed, so a re-run adds nothing). Typed; a failure
     #    leaves capture_status's request visible in 6.05, never a silent gap.
@@ -4297,12 +4320,15 @@ def _prerun_phase_a2(_ctx):
         summary["a2_false_negative_monitor"] = _hv744.a2_false_negative_monitor(
             _hvd744, screen_dir=os.path.join(SCRIPT_DIR, "screen_history"), as_of=run_date.isoformat())
         _a2m = summary["a2_false_negative_monitor"]
-        print("  [8h-a2] A2 false-negative monitor: %s - %s excluded by A2 that ER12 passes (%s VALID_MECHANICAL)"
-              % (_a2m.get("state"), _a2m.get("n_additive_fail_er12_pass"), _a2m.get("n_valid_mechanical_excluded")))
+        print("  [8h-a2] A2 false-negative monitor: %s - %s excluded by the terminal-consistent A2 that ER12 passes "
+              "(%s VALID_MECHANICAL); additive diagnostic %s; near-misses passing both %s"
+              % (_a2m.get("state"), _a2m.get("n_a2_fail_er12_pass"), len(_a2m.get("a2_valid_mechanical_excluded") or []),
+                 _a2m.get("n_additive_fail_er12_pass"), _a2m.get("n_near_miss_pass_both")))
         if _a2m.get("verdict") == "VALID_MECHANICAL_EXCLUDED":
-            warnings.append("ISA-0744 A2 FALSE NEGATIVE: %s VALID_MECHANICAL name(s) %s pass ER12 but are excluded by the "
-                            "additive A2 floor - evidence for an A2 change (R13.7), not an automatic one"
-                            % (_a2m["n_valid_mechanical_excluded"], _a2m["valid_mechanical_excluded"]))
+            # ISA-1069 B (P10aj R21): the verdict is on the terminal-consistent A2 quantity (the one T1 compares)
+            warnings.append("ISA-0744/1069 A2 FALSE NEGATIVE: %s VALID_MECHANICAL name(s) %s pass ER12 but are excluded by the "
+                            "terminal-consistent A2 floor - evidence for analysis (R13.7), not an automatic change"
+                            % (len(_a2m.get("a2_valid_mechanical_excluded") or []), _a2m.get("a2_valid_mechanical_excluded")))
     except Exception as _a2e:                                           # noqa: BLE001
         summary["a2_false_negative_monitor"] = {"state": "FAILED", "why": "%s: %s" % (type(_a2e).__name__, _a2e)}
     # — B1/B7: drawdown ladder + regime state (drawdown_monitor.py; every scheduled run) —
@@ -6087,6 +6113,30 @@ def _prerun_phase_b(_ctx):
                                folder=(getattr(args, "isa_folder", None) or os.path.dirname(SCRIPT_DIR)))
         summary["whole_isa"] = {k: _wi.get(k) for k in ("whole_book_risk", "whole_book_stress", "wealth_record",
                                                        "scale_readiness", "held_stock_history", "review_items")}
+        # ⚑ ISA-0960 (P10ak R22): Step 6.07's sleeve-relative risk shares are published beside the whole-ISA AUTHORITY
+        #   (this run's whole_book_risk record) with the divergence - a transfer, never a second calculation.
+        try:
+            import concentration_clusters as _cc960
+            _ccp960 = os.path.join(SCRIPT_DIR, f"concentration_{month_label}.json")
+            _wbp960 = os.path.join(SCRIPT_DIR, f"whole_book_risk_{month_label}.json")
+            if os.path.exists(_ccp960):
+                with open(_ccp960, encoding="utf-8") as f:
+                    _ccd960 = json.load(f)
+                _wbr960 = None
+                if os.path.exists(_wbp960):
+                    with open(_wbp960, encoding="utf-8") as f:
+                        _wbr960 = json.load(f)
+                _ac960 = _cc960.attach_authority(_ccd960, _wbr960)
+                with open(_ccp960, "w", encoding="utf-8") as f:
+                    json.dump(_ccd960, f, indent=1, default=str)
+                if isinstance(summary.get("concentration"), dict):
+                    summary["concentration"]["authority_comparison"] = {k: _ac960.get(k) for k in (
+                        "state", "n_matched", "n_unmatched", "max_abs_divergence_pp", "authority")}
+                import consistency_check as _cck960                   # the SAME A18 pair, on the attached artefact
+                for _w960 in _cck960.pair_concentration_vs_authority(_ccd960):
+                    warnings.append("Step 6.10s A18 (WARN, not an error): %s" % (_w960.get("message") if isinstance(_w960, dict) else _w960))
+        except Exception as _e960:                                       # noqa: BLE001
+            warnings.append("ISA-0960: concentration vs whole-ISA authority not attached (%s: %s)" % (type(_e960).__name__, _e960))
         if os.path.exists(analytics_path):
             with open(analytics_path, encoding="utf-8") as f:
                 _ana_s = json.load(f)

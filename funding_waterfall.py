@@ -387,9 +387,11 @@ def _json(path, default=None):
 
 def sell_off_decision(measurement: Optional[dict], portfolio: dict, tw: Optional[dict]) -> dict:
     """P8b ISA-0907: ONE answer to 'may fund trims fund a stock purchase now?' for the receipt AND execution_check.
-    Overall leg / Raj's disorderly flag / an unmeasured market restrict every trim; INTERIM (ISA-0971): any held fund with
-    sellable band headroom whose OWN mandate benchmark is ACTIVE or UNKNOWN also stops ALL trims (deliberate
-    over-restriction until the donor order can exclude a single donor). Never a pass on missing data (R4.3)."""
+    Overall leg / Raj's disorderly flag / an unmeasured market restrict every trim. ISA-0971 (P10ak R22): a held fund with
+    sellable band headroom whose OWN mandate benchmark is ACTIVE or UNKNOWN is EXCLUDED as a donor (named, with its state
+    and why) - the market leg stays CLEAR for the other donors and trim capacity counts only their headroom
+    (`excluded_headroom_gbp` is subtracted in build()). Never a pass on missing data (R4.3): an unmeasured donor is
+    excluded, never used."""
     _fi_mark("funding_waterfall", "sell_off_decision")
     if measurement is None:
         return {"state": "UNKNOWN", "leg": "MEASUREMENT", "why": "no sell-off measurement for this decision (ISA-0907) - "
@@ -399,14 +401,20 @@ def sell_off_decision(measurement: Optional[dict], portfolio: dict, tw: Optional
         so = _sos.state_for(measurement)
         if so.get("state") != "CLEAR":
             return so
+        excl = []
         for sd, h in sorted((band_low_headroom(portfolio, tw or {}).get("by_fund") or {}).items()):
             if float(h or 0.0) <= EPS:
                 continue
             ds = _sos.state_for(measurement, sd)
             if ds.get("state") != "CLEAR":
-                return dict(ds, donor=sd, interim=("ISA-0971: a locally restricted donor with sellable headroom stops ALL "
-                                                     "fund trims until the donor order can exclude one donor"))
-        return {"state": "CLEAR", "as_of": measurement.get("as_of")}
+                excl.append({"donor": sd, "state": ds.get("state"), "headroom_gbp": round(float(h), 2),
+                             "why": ds.get("why") or ("own mandate benchmark %s (ISA-0907 local leg)" % ds.get("state"))})
+        out = {"state": "CLEAR", "as_of": measurement.get("as_of"), "excluded_donors": excl,
+               "excluded_headroom_gbp": round(sum(x["headroom_gbp"] for x in excl), 2)}
+        if excl:
+            out["why"] = ("ISA-0971: %d locally restricted donor(s) excluded from the donor order (%s); the others may fund "
+                          "stock purchases within their bands" % (len(excl), ", ".join(x["donor"] for x in excl)))
+        return out
     except Exception as exc:                                        # noqa: BLE001
         return {"state": "UNKNOWN", "leg": "MEASUREMENT", "why": "%s: %s" % (type(exc).__name__, exc)}
 
@@ -427,15 +435,19 @@ def build(portfolio: dict, *, root: str = HERE, tw: Optional[dict] = None, ledge
     dd = drawdown_reservation(drawdown_state, ledger_entries)
     br = brake(portfolio, counterfactual)
     donors = None
+    _so971 = sell_off_decision(sell_off_measurement, portfolio, tw)
     if donor_headroom_gbp == "auto":
         donors = band_low_headroom(portfolio, tw)
         donor_headroom_gbp = donors.get("headroom_gbp")
+        # ISA-0971: an excluded (locally restricted) donor's headroom is not trim capacity
+        if donor_headroom_gbp is not None and _so971.get("excluded_headroom_gbp"):
+            donor_headroom_gbp = round(max(float(donor_headroom_gbp) - float(_so971["excluded_headroom_gbp"]), 0.0), 2)
     s = portfolio.get("summary") or {}
     if s.get("cash_deployable_gbp") is None:
         raise WaterfallRefused("portfolio summary.cash_deployable_gbp absent - no current funding figure (ISA-0857)")
     wf = waterfall(cash_deployable_gbp=float(s["cash_deployable_gbp"]), policy_bands=bands, sleeve=sl,
                    drawdown=dd, brake_state=br, donor_headroom_gbp=donor_headroom_gbp,
-                   sell_off=sell_off_decision(sell_off_measurement, portfolio, tw))
+                   sell_off=_so971)
     wf["inputs"] = {"bands": bands, "sleeve": sl, "drawdown": dd,
                     "donor_headroom_gbp": donor_headroom_gbp,
                     "donor_headroom": donors}
@@ -565,15 +577,36 @@ def _selftest(verbose: bool = True) -> int:
                      brake_state={"permits_fund_funded": True, "label": "fixture"}, donor_headroom_gbp=50000.0)
     _wfc = waterfall(cash_deployable_gbp=3250.0, policy_bands=bands, sleeve=sleeve_at_decision(pf(10000.0)), drawdown=nodd,
                      sell_off=_SO_CLEAR, brake_state={"permits_fund_funded": True, "label": "fixture"}, donor_headroom_gbp=50000.0)
-    ok("MUST-FIRE ISA-0907: Active sell-off -> fund-trim capacity 0, cash capital untouched",
-       _wfa["trim_capacity_gbp"] == 0.0 and _wfa["max_fund_funded_gbp"] == 0.0 and _wfa["cash_capital_gbp"] == _wfc["cash_capital_gbp"]
-       and any("ISA-0907" in w for w in _wfa["trim_capacity_why"]))
-    ok("NEGATIVE CONTROL ISA-0907: a CLEAR market leaves the D4 trim capacity as before", _wfc["trim_capacity_gbp"] > 0.0)
+    ok(_wfa["trim_capacity_gbp"] == 0.0 and _wfa["max_fund_funded_gbp"] == 0.0 and _wfa["cash_capital_gbp"] == _wfc["cash_capital_gbp"]
+       and any("ISA-0907" in w for w in _wfa["trim_capacity_why"]),
+       "MUST-FIRE ISA-0907: Active sell-off -> fund-trim capacity 0, cash capital untouched")
+    ok(_wfc["trim_capacity_gbp"] > 0.0, "NEGATIVE CONTROL ISA-0907: a CLEAR market leaves the D4 trim capacity as before")
     _wfu = waterfall(cash_deployable_gbp=3250.0, policy_bands=bands, sleeve=sleeve_at_decision(pf(10000.0)), drawdown=nodd,
                      sell_off={"state": "UNKNOWN", "why": "fetch failed"}, brake_state={"permits_fund_funded": True, "label": "fixture"},
                      donor_headroom_gbp=50000.0)
-    ok("MUST-FIRE ISA-0907: an UNMEASURED market restricts exactly like ACTIVE (R4.3)", _wfu["trim_capacity_gbp"] == 0.0)
-    ok("MUST-FIRE ISA-0907: no measurement supplied -> UNKNOWN (never a pass)", sell_off_decision(None, pf(10000.0), {})["state"] == "UNKNOWN")
+    ok(_wfu["trim_capacity_gbp"] == 0.0, "MUST-FIRE ISA-0907: an UNMEASURED market restricts exactly like ACTIVE (R4.3)")
+    ok(sell_off_decision(None, pf(10000.0), {})["state"] == "UNKNOWN", "MUST-FIRE ISA-0907: no measurement supplied -> UNKNOWN (never a pass)")
+    # ⚑ ISA-0971 (P10ak R22): a locally restricted donor is EXCLUDED, named; the others still fund (through the real build)
+    import sell_off_state as _sos971
+    _orig971 = _sos971.state_for
+    try:
+        _sos971.state_for = lambda m, sd=None: ({"state": "ACTIVE", "why": "own benchmark -20%"} if sd == "A" else {"state": "CLEAR"})
+        _pf971 = {"summary": {"total_value_gbp": 100000.0}, "funds": [{"ticker": "A", "value_gbp": 9000.0},
+                                                                       {"ticker": "B", "value_gbp": 9000.0}]}
+        _tw971 = {"funds": {"A": {"band_low": 0.05}, "B": {"band_low": 0.05}}}
+        _d971 = sell_off_decision({"as_of": "2026-12-15"}, _pf971, _tw971)
+        ok(_d971["state"] == "CLEAR" and [x["donor"] for x in _d971["excluded_donors"]] == ["A"]
+           and _d971["excluded_headroom_gbp"] == 4000.0,
+           "⚑ MUST-FIRE ISA-0971: a restricted donor with headroom is EXCLUDED, named, with its headroom - not a stop on all trims")
+        _sos971.state_for = lambda m, sd=None: {"state": "CLEAR"}
+        _c971 = sell_off_decision({"as_of": "2026-12-15"}, _pf971, _tw971)
+        ok(_c971["state"] == "CLEAR" and _c971["excluded_donors"] == [] and _c971["excluded_headroom_gbp"] == 0.0,
+           "NEGATIVE CONTROL ISA-0971: with every donor CLEAR nothing is excluded")
+        _sos971.state_for = lambda m, sd=None: {"state": "ACTIVE", "leg": "OVERALL", "why": "VUAG -9%"} if sd is None else {"state": "CLEAR"}
+        ok(sell_off_decision({"as_of": "2026-12-15"}, _pf971, _tw971)["state"] == "ACTIVE",
+           "NEGATIVE CONTROL ISA-0971: the OVERALL leg still stops every trim")
+    finally:
+        _sos971.state_for = _orig971
     try:
         waterfall(cash_deployable_gbp=3250.0, policy_bands=bands, sleeve=sleeve_at_decision(pf(10000.0)), drawdown=nodd,
                   brake_state={"permits_fund_funded": True, "label": "fixture"}, donor_headroom_gbp=50000.0)

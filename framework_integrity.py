@@ -910,7 +910,8 @@ REVIEW_SESSION_MAX_AGE_HOURS = 12
 
 
 def bind_review_session(root: Optional[str] = None, now: Optional[datetime.datetime] = None,
-                        ledger: Optional[list] = None, task_key: str = REVIEW_TASK_KEY) -> dict:
+                        ledger: Optional[list] = None, task_key=REVIEW_TASK_KEY, surface: str = "monthly_review",
+                        max_age_h: float = REVIEW_SESSION_MAX_AGE_HOURS) -> dict:
     """-> {state BOUND | BOUND_NOT_AUTHORISED | UNBOUND, why, binding}. Never raises.
     `ledger` = the task_authority receipts, SUPPLIED BY THE CALLER (issuer_freshness reads them): importing task_authority
     here pulled 85 modules into the Composio-fallback import closure (A18/ISA-0498, found at the P10r certify dry-run)."""
@@ -925,9 +926,10 @@ def bind_review_session(root: Optional[str] = None, now: Optional[datetime.datet
         if now.tzinfo is None:
             now = now.replace(tzinfo=datetime.timezone.utc)
         done = {r.get("receipt_id") for r in ledger if r.get("kind") == "COMPLETE"}
+        _key_ok = task_key if callable(task_key) else (lambda k: k == task_key)   # ISA-1082: a predicate (screen task family)
         best = None
         for r in ledger:
-            if r.get("kind") != "LAUNCH" or r.get("task_key") != task_key or r.get("dry_run"):
+            if r.get("kind") != "LAUNCH" or not _key_ok(r.get("task_key")) or r.get("dry_run"):
                 continue
             if r.get("verdict") in ("NO_OP_OUTSIDE_OCCURRENCE",) or str(r.get("verdict") or "").startswith("NO_OP"):
                 continue
@@ -938,15 +940,17 @@ def bind_review_session(root: Optional[str] = None, now: Optional[datetime.datet
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=datetime.timezone.utc)
             age_h = (now - ts).total_seconds() / 3600.0
-            if age_h < 0 or age_h > REVIEW_SESSION_MAX_AGE_HOURS or r.get("receipt_id") in done:
+            if age_h < 0 or age_h > max_age_h or r.get("receipt_id") in done:
                 continue
             if best is None or ts > best[0]:
                 best = (ts, age_h, r)
         if best is None:
-            return {"state": "UNBOUND", "why": "NO_OPEN_REVIEW: no open %s LAUNCH receipt within %d h" % (task_key, REVIEW_SESSION_MAX_AGE_HOURS)}
+            return {"state": "UNBOUND", "why": "NO_OPEN_%s: no open %s LAUNCH receipt within %d h" % (
+                "REVIEW" if surface == "monthly_review" else surface.upper(),
+                task_key if not callable(task_key) else surface, max_age_h)}
         ts, age_h, r = best
         authorised = r.get("verdict") == "PROCEED" and r.get("trusted_state") == "TRUSTED"
-        b = bind_run(surface="monthly_review", authority="AUTHORISED" if authorised else "REFUSED",
+        b = bind_run(surface=surface, authority="AUTHORISED" if authorised else "REFUSED",
                      build_id=r.get("trusted_build_id"), live_state=r.get("trusted_state"),
                      checked_at=r.get("invoked_at"), dry_run=False, run_label=r.get("receipt_id"))
         return {"state": "BOUND" if authorised else "BOUND_NOT_AUTHORISED",
@@ -983,6 +987,38 @@ def flush_review_process(root: Optional[str] = None, ledger_file: Optional[str] 
         if not n_live:
             return {"state": "NOTHING_TO_FLUSH", "why": "no live_run marks in this process"}
         b = bind_review_session(root, now=now, ledger=receipts)
+        p = flush_ledger(ledger_file)
+        return {"state": "FLUSHED", "ledger": p, "binding": b.get("state"), "why": b.get("why")}
+    except Exception as exc:                                            # noqa: BLE001
+        return {"state": "FLUSH_FAILED", "why": "%s: %s" % (type(exc).__name__, exc)}
+
+
+# ── ISA-1082 (P10ai R20, 13-Dec-2026) — the WEEKLY SCREEN's executions reach the ledger ─────────────────────────────
+# screener_local is a LIVE_ORCHESTRATOR, so screener_core._score_ticker / gate_variables.log_gate_variables marked live_run
+# on every screen - but no screener process ever bound or flushed, so the 11-Dec NASDAQ (804 names) and 12-Dec F250-SPI
+# (248) screens left NO runs[] entry and CAP-growth_screen_scoring / CAP-gate_variable_capture could never read EXECUTED
+# (the ISA-1067 class, fourth process family). The screen's authority is its task_authority LAUNCH receipt (the
+# review-session rule: newest open PROCEED/TRUSTED non-dry-run receipt of a screen task within the window); the receipts
+# are read by the CALLER (screener_local) - this module never imports task_authority (A18/ISA-0498).
+SCREEN_TASK_KEY_RE = re.compile(r"^isa-(sp500|nasdaq|sp-midcap400|eu-a|eu-b)-(fri|sat)\d$")
+SCREEN_SESSION_MAX_AGE_HOURS = 12
+
+
+def bind_screen_session(ledger: Optional[list] = None, now: Optional[datetime.datetime] = None) -> dict:
+    """-> {state BOUND | BOUND_NOT_AUTHORISED | UNBOUND, why, binding} for a weekly-screen process. Never raises."""
+    return bind_review_session(None, now=now, ledger=ledger, task_key=lambda k: bool(SCREEN_TASK_KEY_RE.match(str(k or ""))),
+                               surface="weekly_screen", max_age_h=SCREEN_SESSION_MAX_AGE_HOURS)
+
+
+def flush_screen_process(ledger_file: Optional[str] = None, now: Optional[datetime.datetime] = None,
+                         receipts: Optional[list] = None) -> dict:
+    """Bind this screen process's live marks to the open screen receipt and flush. Never raises into the screener: a
+    failure is RETURNED - the R4.14 reconciliation then reads the capability not EXECUTED, loudly."""
+    try:
+        n_live = sum(int((v.get("kinds") or {}).get("live_run", 0)) for v in _LEDGER_MEM.values())
+        if not n_live:
+            return {"state": "NOTHING_TO_FLUSH", "why": "no live_run marks in this process"}
+        b = bind_screen_session(receipts, now=now)
         p = flush_ledger(ledger_file)
         return {"state": "FLUSHED", "ledger": p, "binding": b.get("state"), "why": b.get("why")}
     except Exception as exc:                                            # noqa: BLE001
@@ -3338,6 +3374,29 @@ def _selftest() -> int:
                bind_review_session(now=_t0)["state"] == "UNBOUND")
             ok("ISA-0713 an unreadable receipt store is UNBOUND, never AUTHORISED",
                bind_review_session(now=_t0, ledger=[{"kind": "LAUNCH", "task_key": REVIEW_TASK_KEY, "invoked_at": "garbage"}])["state"] == "UNBOUND")
+            # ISA-1082 (P10ai R20): the weekly screen
+            _LEDGER_MEM.clear(); _RUN_BINDING.clear()
+            _LEDGER_MEM["screener_core._score_ticker"] = {"module": "screener_core", "function": "_score_ticker", "calls": 804,
+                                                          "kinds": {"live_run": 804}, "callers": ["screener_local.main"]}
+            _lp2 = os.path.join(_td, "l2.json")
+            _rs = flush_screen_process(ledger_file=_lp2, now=_t0, receipts=[_launch("S1", key="isa-nasdaq-fri2")])
+            _bs = bound_live_calls(load_ledger(_lp2))
+            ok("ISA-1082 MUST-FIRE: an open PROCEED/TRUSTED screen receipt binds the screen's marks -> EXECUTED evidence (surface weekly_screen)",
+               _rs["state"] == "FLUSHED" and _rs["binding"] == "BOUND" and _bs.get("screener_core._score_ticker", {}).get("calls") == 804
+               and (load_ledger(_lp2).get("runs") or [{}])[-1].get("binding", {}).get("surface") == "weekly_screen", (_rs, _bs))
+            ok("ISA-1082 NEGATIVE CONTROL: the REVIEW receipt never binds a screen process",
+               bind_screen_session(now=_t0, ledger=[_launch("S2")])["state"] == "UNBOUND")
+            ok("ISA-1082 NEGATIVE CONTROL: a screen receipt never binds a REVIEW process",
+               bind_review_session(now=_t0, ledger=[_launch("S3", key="isa-nasdaq-fri2")])["state"] == "UNBOUND")
+            ok("ISA-1082 NEGATIVE CONTROL: a NO_OP screen launch / a COMPLETED screen receipt never binds",
+               bind_screen_session(now=_t0, ledger=[_launch("S4", key="isa-eu-b-sat2", verdict="NO_OP_OUTSIDE_OCCURRENCE")])["state"] == "UNBOUND"
+               and bind_screen_session(now=_t0, ledger=[_launch("S5", key="isa-eu-b-sat2"), {"kind": "COMPLETE", "receipt_id": "S5"}])["state"] == "UNBOUND")
+            ok("ISA-1082 NEGATIVE CONTROL: a non-screen isa-* task (the weekly EPS snapshot) never binds as a screen",
+               bind_screen_session(now=_t0, ledger=[_launch("S6", key="isa-weekly-eps-snapshot")])["state"] == "UNBOUND")
+            ok("ISA-1082 R5.14 T+1: 12.01 h after the screen launch the marks are UNBOUND",
+               bind_screen_session(now=_t0 + datetime.timedelta(hours=12.01), ledger=[_launch("S7", key="isa-sp500-fri1")])["state"] == "UNBOUND"
+               and bind_screen_session(now=_t0 + datetime.timedelta(hours=12), ledger=[_launch("S7", key="isa-sp500-fri1")])["state"] == "BOUND")
+            ok("ISA-1082 NEGATIVE CONTROL: no receipts supplied -> UNBOUND", bind_screen_session(now=_t0)["state"] == "UNBOUND")
     finally:
         _LEDGER_MEM.clear(); _LEDGER_MEM.update(_mem1); _RUN_BINDING.clear(); _RUN_BINDING.update(_bind1)
 

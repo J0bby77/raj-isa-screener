@@ -195,6 +195,150 @@ def all_comparators(universe=None):
             for sd, u in U.items() if isinstance(u, dict) and not str(sd).startswith("_")}
 
 
+# ⚑ ISA-1084 (P10am R24, Raj 16-Dec-2026 'Refresher + pin C3'): THE ONE WRITER of bench_cache. Measured 16-Dec-2026: every
+#   series ended at a PARTIAL 2026-08 bar (fetched mid-August and read as a full month - AAXJ 112.48 vs the final 115.08,
+#   IWVL 80.26 vs 81.79) and nothing refreshed it, so drift, T4, FRS alpha and the fund-route drawdown z all stopped at
+#   Aug-2026. Pre-run Step 6.04b brings every series to the LAST COMPLETE MONTH before the run date. A refresh replaces a
+#   series only if it ADVANCES, still COVERS the cached start and AGREES with the cache on the overlap (step returns; the
+#   cache's own last bar is excluded - it may be partial); anything else keeps the cache and is TYPED, never blanked.
+#   Depth is unchanged by construction: the provider's period=max start equals every cached start (P10am pack s3).
+BENCH_REFRESH = {"provider": "yfinance", "interval": "1mo", "auto_adjust": True,
+                 "bars": "complete months only (every bar before the 1st of the run month)",
+                 "authority": "Raj 16-Dec-2026 AskUserQuestion (ISA-1084)", "item": "ISA-1084"}
+BENCH_OVERLAP_TOL = 0.002        # max |step-return difference| vs the cache on the overlap: R5.2 integrity check, not a decision
+
+
+def _bench_file(ticker):
+    return ticker.replace("=", "_") + ".csv"
+
+
+def _last_complete_month(as_of):
+    return (as_of.year, as_of.month - 1) if as_of.month > 1 else (as_of.year - 1, 12)
+
+
+def _read_bench_levels(path):
+    out = {}
+    for r in csv.DictReader(open(path)):
+        d = dt.date.fromisoformat(r["date"])
+        out[(d.year, d.month)] = float(r["close"])
+    return out
+
+
+def _yf_monthly(ticker):
+    """{(y, m): close} monthly, auto_adjust=True (the cache's basis), or None on any failure."""
+    try:
+        import yfinance as yf
+        h = yf.Ticker(ticker).history(period="max", interval="1mo", auto_adjust=True)["Close"]
+    except Exception:                                                   # noqa: BLE001
+        return None
+    out = {}
+    for i, v in h.items():
+        try:
+            if v == v and v > 0:
+                out[(i.year, i.month)] = float(v)
+        except Exception:                                               # noqa: BLE001
+            continue
+    return out or None
+
+
+def refresh_bench_cache(as_of, budget_s=30.0, tickers=None, fetch=None, bench_dir=None, now=None) -> dict:
+    """ISA-1084: -> {as_of_run, expected_last, counts, series {ticker: {state, last, why}}, secs}. state CURRENT (already
+    holds the last complete month) | FRESH (replaced) | STALE_CACHE (source did not advance / no longer covers the start /
+    budget spent) | SOURCE_FAILED | SOURCE_DISAGREES (overlap check failed - cache kept) | NO_CACHE. Writes <ticker>.csv
+    atomically and updates _meta.json n/start/end/fetched_at. `fetch` (ticker -> {(y, m): close}) is injectable."""
+    import time as _t
+    t0 = _t.time()
+    d = bench_dir or BENCH
+    fetch = fetch or _yf_monthly
+    exp = _last_complete_month(as_of)
+    mp = os.path.join(d, "_meta.json")
+    meta = json.load(open(mp)) if os.path.exists(mp) else {}
+    names = list(tickers) if tickers is not None else sorted(meta)
+    out, changed = {}, False
+    for t in names:
+        p = os.path.join(d, _bench_file(t))
+        if not os.path.exists(p):
+            out[t] = {"state": "NO_CACHE", "why": "no cached series to extend (bench_cache/%s)" % _bench_file(t)}
+            continue
+        held = _read_bench_levels(p)
+        hk = sorted(held)
+        last = ("%d-%02d" % hk[-1]) if hk else None
+        if hk and hk[-1] >= exp:
+            out[t] = {"state": "CURRENT", "last": last}
+            continue
+        if _t.time() - t0 > budget_s:
+            out[t] = {"state": "STALE_CACHE", "last": last, "why": "refresh budget %.0fs spent" % budget_s}
+            continue
+        new = fetch(t)
+        if not new:
+            out[t] = {"state": "SOURCE_FAILED", "last": last, "why": "the provider returned nothing"}
+            continue
+        nk = sorted(k for k in new if k <= exp)
+        if not nk or (hk and (nk[-1] <= hk[-1] or nk[0] > hk[0])):
+            out[t] = {"state": "STALE_CACHE", "last": last,
+                      "why": "the source does not advance the cache, or no longer covers its start"}
+            continue
+        ov = [k for k in hk[:-1] if k in new]
+        diffs = [abs(new[b] / new[a] - held[b] / held[a]) for a, b in zip(ov, ov[1:]) if held[a] and new[a]]
+        worst = max(diffs) if diffs else 0.0
+        if worst > BENCH_OVERLAP_TOL:
+            out[t] = {"state": "SOURCE_DISAGREES", "last": last, "worst_step_diff": round(worst, 6),
+                      "why": "the source disagrees with the cache on the overlap - cache kept (R5.2)"}
+            continue
+        tmp = p + ".tmp"
+        with open(tmp, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["date", "close"])
+            for k in nk:
+                w.writerow(["%d-%02d-01" % k, repr(new[k])])
+        os.replace(tmp, p)
+        m = dict(meta.get(t) or {})
+        m.update(n=len(nk) - 1, start="%d-%02d-01" % nk[0], end="%d-%02d-01" % nk[-1],
+                 fetched_at=(now or dt.datetime.now()).isoformat(timespec="seconds"), refreshed_by="ISA-1084")
+        meta[t] = m
+        changed = True
+        out[t] = {"state": "FRESH", "last": "%d-%02d" % nk[-1], "was": last, "overlap_n": len(ov),
+                  "worst_step_diff": round(worst, 8)}
+    if changed:
+        tmp = mp + ".tmp"
+        json.dump(meta, open(tmp, "w"))
+        os.replace(tmp, mp)
+    cnt = {}
+    for v in out.values():
+        cnt[v["state"]] = cnt.get(v["state"], 0) + 1
+    return {"as_of_run": as_of.isoformat(), "expected_last": "%d-%02d" % exp, "counts": cnt, "series": out,
+            "secs": round(_t.time() - t0, 1)}
+
+
+def comparator_freshness(as_of, universe=None, bench_dir=None) -> dict:
+    """ISA-1084: every DECLARED comparator, style index and the FX they need, against the last complete month before
+    as_of. -> {state OK | STALE, expected_last, n, stale [{ticker, last, months_behind, used_by}]}"""
+    U = universe if universe is not None else load_universe()
+    d = bench_dir or BENCH
+    need = {}
+    for sd in U:
+        if not isinstance(U.get(sd), dict) or str(sd).startswith("_"):
+            continue
+        try:
+            need.setdefault(comparator_for(sd, U)[0], []).append(sd)
+        except Exception:                                               # noqa: BLE001
+            continue
+    for sd, v in STYLE_DIAGNOSTICS.items():
+        need.setdefault(v["ticker"], []).append(sd + " (style diagnostic)")
+    need.setdefault("GBPUSD=X", []).append("FX for USD-quoted comparators")
+    exp = _last_complete_month(as_of)
+    stale = []
+    for t, used in sorted(need.items()):
+        p = os.path.join(d, _bench_file(t))
+        hk = sorted(_read_bench_levels(p)) if os.path.exists(p) else []
+        last = hk[-1] if hk else None
+        if last is None or last < exp:
+            stale.append({"ticker": t, "last": ("%d-%02d" % last) if last else None,
+                          "months_behind": (None if last is None else (exp[0] - last[0]) * 12 + exp[1] - last[1]),
+                          "used_by": sorted(used)})
+    return {"state": "OK" if not stale else "STALE", "expected_last": "%d-%02d" % exp, "n": len(need), "stale": stale}
+
+
 # ─────────────────────────────────────────────────────── series handling
 def _meta():
     p = os.path.join(BENCH, "_meta.json")
@@ -640,6 +784,60 @@ def _selftest():
     _f = drift_floors({}, control_readings={"VUAG": None, "B50MZ94": (0.05, 0.02)})
     ok("ISA-0875: an unmeasured control is NAMED (CONTROL_UNMEASURED) and the declared floors apply",
        _f["state"] == "CONTROL_UNMEASURED" and _f["floor_beta"] == DRIFT_FLOOR_BETA, _f)
+    # ── ISA-1084 (P10am R24): the bench_cache refresher and comparator freshness ─────────────────────────────
+    import tempfile as _tf, shutil as _sh
+    _td = _tf.mkdtemp(prefix="br1084_")
+    try:
+        def _wr(t, rows):
+            with open(os.path.join(_td, _bench_file(t)), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["date", "close"])
+                for k, v in rows:
+                    w.writerow(["%d-%02d-01" % k, repr(v)])
+        _held = [((2026, m), 100.0 + m) for m in range(1, 9)]
+        _src = {(2026, m): 100.0 + m for m in range(1, 13)}
+        _src[(2026, 8)] = 108.5                                         # the cached Aug bar was partial: not checked
+        _wr("AAA.L", _held)
+        json.dump({"AAA.L": {"currency": "GBP", "end": "2026-08-01"}}, open(os.path.join(_td, "_meta.json"), "w"))
+        _r = refresh_bench_cache(dt.date(2026, 12, 16), fetch=lambda t: dict(_src), bench_dir=_td)
+        _lv = _read_bench_levels(os.path.join(_td, "AAA.L.csv"))
+        _mt = json.load(open(os.path.join(_td, "_meta.json")))["AAA.L"]
+        ok("ISA-1084 MUST-FIRE: a stale cache is brought to the LAST COMPLETE month (Nov for a 16-Dec run; the partial Dec "
+           "bar is never written), the partial Aug bar replaced, _meta end updated",
+           _r["series"]["AAA.L"]["state"] == "FRESH" and max(_lv) == (2026, 11) and _lv[(2026, 8)] == 108.5
+           and _mt["end"] == "2026-11-01" and _mt["currency"] == "GBP", (_r, _mt))
+        _calls = []
+        _r2 = refresh_bench_cache(dt.date(2026, 12, 16), fetch=lambda t: _calls.append(t) or dict(_src), bench_dir=_td)
+        ok("ISA-1084 NEGATIVE CONTROL: a series already holding the last complete month is CURRENT and not fetched",
+           _r2["series"]["AAA.L"]["state"] == "CURRENT" and not _calls, _r2)
+        _wr("BBB.L", _held)
+        _b0 = open(os.path.join(_td, "BBB.L.csv"), "rb").read()
+        _bad = dict(_src)
+        _bad[(2026, 4)] = _bad[(2026, 4)] * 1.01
+        _r3 = refresh_bench_cache(dt.date(2026, 12, 16), tickers=["BBB.L"], fetch=lambda t: dict(_bad), bench_dir=_td)
+        ok("ISA-1084 NEGATIVE CONTROL: a source that disagrees with the cache on the overlap keeps the cache byte-identical "
+           "(SOURCE_DISAGREES, R5.2)", _r3["series"]["BBB.L"]["state"] == "SOURCE_DISAGREES"
+           and open(os.path.join(_td, "BBB.L.csv"), "rb").read() == _b0, _r3)
+        _short = {k: v for k, v in _src.items() if k >= (2026, 3)}
+        _r4 = refresh_bench_cache(dt.date(2026, 12, 16), tickers=["BBB.L"], fetch=lambda t: dict(_short), bench_dir=_td)
+        ok("ISA-1084 NEGATIVE CONTROL: a source that no longer covers the cached start never shortens history (STALE_CACHE)",
+           _r4["series"]["BBB.L"]["state"] == "STALE_CACHE" and open(os.path.join(_td, "BBB.L.csv"), "rb").read() == _b0, _r4)
+        _r5 = refresh_bench_cache(dt.date(2026, 12, 16), tickers=["BBB.L"], fetch=lambda t: None, bench_dir=_td)
+        ok("ISA-1084: a provider failure is typed SOURCE_FAILED and keeps the cache",
+           _r5["series"]["BBB.L"]["state"] == "SOURCE_FAILED" and open(os.path.join(_td, "BBB.L.csv"), "rb").read() == _b0)
+        ok("ISA-1084: January run -> the last complete month is the previous December",
+           _last_complete_month(dt.date(2027, 1, 2)) == (2026, 12))
+        _sty = list(STYLE_DIAGNOSTICS.values())[0]["ticker"]
+        _wr(_sty, [((2026, m), 1.0 + m) for m in range(1, 12)])
+        _wr("GBPUSD=X", [((2026, m), 1.3) for m in range(1, 12)])
+        _f1 = comparator_freshness(dt.date(2026, 12, 16), universe={}, bench_dir=_td)
+        ok("ISA-1084 NEGATIVE CONTROL: series holding the last complete month read OK", _f1["state"] == "OK", _f1)
+        _wr("GBPUSD=X", [((2026, m), 1.3) for m in range(1, 9)])
+        _f2 = comparator_freshness(dt.date(2026, 12, 16), universe={}, bench_dir=_td)
+        ok("ISA-1084 MUST-FIRE: a series ending Aug-2026 on a 16-Dec run is STALE, 3 months behind, named with its users",
+           _f2["state"] == "STALE" and _f2["stale"][0]["ticker"] == "GBPUSD=X" and _f2["stale"][0]["months_behind"] == 3, _f2)
+    finally:
+        _sh.rmtree(_td, ignore_errors=True)
     print("benchmark_registry selftest: %d FAIL(s)" % len(fails))
     return len(fails)
 

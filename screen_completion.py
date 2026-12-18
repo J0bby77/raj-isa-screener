@@ -56,7 +56,31 @@ MANDATORY = ("workbook", "screen_history", "score_panel", "constituents", "fallb
              # ISA-0935 (19-Nov-2026): the captured universe must CONSERVE the screen's own raw gate population
              # (an independent observation), not merely the constituents store it was itself derived from.
              "population")
-ANCILLARY = ("regime", "capture_status")
+ANCILLARY = ("regime", "capture_status", "field_coverage", "index_coverage")
+# ISA-1071 (P10ai R20): a provider field loss is a DEGRADED run, named - never a silent column of blanks. The fields are
+# the screen's own scored metrics that every rankable name can carry; ZERO resolved over >= FIELD_COVERAGE_MIN_ROWS
+# rankable names is the provider-loss signature (eps_cagr 0/262 on 04-Dec, 0/350 on 11-Dec; 229/346 on 27-Nov).
+FIELD_COVERAGE_FIELDS = ("eps_cagr", "share_count_change", "rev_cagr", "roic", "val_hist_current_pe")
+FIELD_COVERAGE_MIN_ROWS = 20
+
+
+def field_coverage(rows) -> dict:
+    """-> {state OK | ZERO_COVERAGE | UNMEASURED, why, resolved{field: n}, rankable n}. Pure."""
+    rk = [r for r in (rows or []) if str(r.get("final_status") or "") == "CANDIDATE_RANKABLE"]
+    if len(rk) < FIELD_COVERAGE_MIN_ROWS:
+        return _comp("OK", "fewer than %d rankable rows (%d) - coverage not asserted" % (FIELD_COVERAGE_MIN_ROWS, len(rk)),
+                     rankable=len(rk))
+    def _res(v):
+        return v not in (None, "") and str(v).strip().lower() not in ("nan", "none")
+    present = [f for f in FIELD_COVERAGE_FIELDS if any(f in r for r in rk)]
+    res = {f: sum(1 for r in rk if _res(r.get(f))) for f in present}
+    zero = sorted(f for f, n in res.items() if n == 0)
+    if not present:
+        return _comp("UNMEASURED", "the frame carries none of the declared scored fields", rankable=len(rk))
+    if zero:
+        return _comp("ZERO_COVERAGE", "scored field(s) resolved on NO rankable name (provider field loss?): %s" % ", ".join(zero),
+                     resolved=res, rankable=len(rk), zero=zero)
+    return _comp("OK", "every declared scored field resolves on at least one rankable name", resolved=res, rankable=len(rk))
 PRIMARY_ROUTES = ("local_primary",)
 FALLBACK_ROUTES = ("composio_fallback", "constituent_hybrid")
 # Workbook filename tokens per group (the workbook names drifted: 'Stoxx 600', 'Nasdaq', 'F250 & SPI').
@@ -144,6 +168,50 @@ def _raw_ids(path):
             if t:
                 ids.append(t)
     return ids
+
+
+# ISA-1077 (P10aj R21): a multi-index group whose declared index contributed ZERO constituents is DEGRADED, named - the
+#   12-Dec F250-SPI screen covered FTSE 250 only and could read COMPLETE. The group's indices are read from screener_core's
+#   GROUP_INDICES by AST (never imported: this module is in the screen FALLBACK closure, ISA-0498); an index is attributed
+#   by its listing suffix (Yahoo symbols), declared here.
+INDEX_TICKER_SUFFIX = {"FTSE250": ".L", "SPI": ".SW", "TSX": ".TO", "IBRX50": ".SA", "IPC35": ".MX"}
+
+
+def _group_indices(root):
+    import ast as _ast
+    try:
+        tree = _ast.parse(open(os.path.join(root, "screener_core.py"), encoding="utf-8").read())
+        for n in tree.body:
+            if isinstance(n, _ast.Assign) and any(getattr(t, "id", None) == "GROUP_INDICES" for t in n.targets):
+                return _ast.literal_eval(n.value)
+    except Exception:                                                   # noqa: BLE001
+        return None
+    return None
+
+
+def index_coverage(group, cons_rows, root=None, indices=None) -> dict:
+    """ISA-1077: per declared index of the group, the constituents it contributed this run. Never raises."""
+    # the declaration is CODE: a data root without screener_core.py (a fallback/fixture workspace) reads this module's own
+    gi = indices if indices is not None else (((_group_indices(root or HERE) or _group_indices(HERE)) or {}).get(str(group).upper()))
+    if not gi:
+        return _comp("UNMEASURED", "group %s has no declared index list (GROUP_INDICES unreadable or ad hoc)" % group)
+    if len(gi) == 1:
+        return _comp("OK", "single-index group: the constituents component is the coverage evidence", indices=list(gi))
+    tick = [str(r.get("ticker") or "") for r in (cons_rows or [])]
+    per, unattributable = {}, []
+    for ix in gi:
+        suf = INDEX_TICKER_SUFFIX.get(ix)
+        if suf is None:
+            unattributable.append(ix)
+            continue
+        per[ix] = sum(1 for t in tick if t.upper().endswith(suf.upper()))
+    zero = [ix for ix, n in per.items() if n == 0]
+    if zero:
+        return _comp("INDEX_MISSING", "declared index(es) %s contributed ZERO constituents - a partial universe, never COMPLETE"
+                     % ", ".join(zero), per_index=per, missing=zero)
+    if unattributable:
+        return _comp("UNMEASURED", "no declared listing suffix for %s" % ", ".join(unattributable), per_index=per)
+    return _comp("OK", "every declared index contributed constituents", per_index=per)
 
 
 def evaluate(group: str, run_date: str, *, root: str = None, route: str = None,
@@ -256,6 +324,8 @@ def evaluate(group: str, run_date: str, *, root: str = None, route: str = None,
                                             raw_universe=len(raw_set), missing_sample=miss[:10], extra_sample=extra[:10])
         except Exception as exc:                                        # noqa: BLE001
             comps["population"] = _comp("UNMEASURED", "raw gate-results unreadable (%s: %s)" % (type(exc).__name__, exc))
+    comps["field_coverage"] = field_coverage(fd or [])                 # ISA-1071 (P10ai R20)
+    comps["index_coverage"] = index_coverage(group, cons, root)       # ISA-1077 (P10aj R21)
     # overall
     missing = [c for c in MANDATORY if comps[c]["state"] not in ("OK", "NOT_USED", "RECONCILED")]
     anc = [c for c in ANCILLARY if comps[c]["state"] != "OK"]
@@ -484,6 +554,28 @@ def _selftest(verbose: bool = True) -> int:
         except Exception:                                               # noqa: BLE001
             pass
         shutil.rmtree(td, ignore_errors=True)
+    # ISA-1071 (P10ai R20): the provider-loss signature is DEGRADED, named
+    _rk = [{"final_status": "CANDIDATE_RANKABLE", "eps_cagr": None, "share_count_change": "", "rev_cagr": 0.2, "roic": 0.1,
+            "val_hist_current_pe": "nan"} for _ in range(25)]
+    _fc = field_coverage(_rk)
+    ck("ISA-1071 MUST-FIRE: eps_cagr / share_count_change / val_hist blank on every rankable name -> ZERO_COVERAGE, named",
+       _fc["state"] == "ZERO_COVERAGE" and _fc["zero"] == ["eps_cagr", "share_count_change", "val_hist_current_pe"])
+    _rk[3].update(eps_cagr=0.15, share_count_change=-0.01, val_hist_current_pe=22.0)
+    ck("ISA-1071 NEGATIVE CONTROL: one resolved name per field (a thin but real field) is OK", field_coverage(_rk)["state"] == "OK")
+    ck("ISA-1071 NEGATIVE CONTROL: a small frame (< %d rankable) is not asserted" % FIELD_COVERAGE_MIN_ROWS,
+       field_coverage(_rk[:5])["state"] == "OK")
+    ck("ISA-1071 WIRING: field_coverage is an ANCILLARY component of every receipt (DEGRADED, email INCIDENT)",
+       "field_coverage" in ANCILLARY)
+    # ISA-1077 (P10aj R21): a declared index with zero constituents is DEGRADED, named
+    _ic = index_coverage("F250-SPI", [{"ticker": "AAA.L"}, {"ticker": "BBB.L"}], indices=["FTSE250", "SPI"])
+    ck("ISA-1077 MUST-FIRE: F250-SPI with no .SW constituent -> INDEX_MISSING naming SPI (12-Dec shape)",
+       _ic["state"] == "INDEX_MISSING" and _ic["missing"] == ["SPI"])
+    ck("ISA-1077 NEGATIVE CONTROL: both indices present -> OK",
+       index_coverage("F250-SPI", [{"ticker": "AAA.L"}, {"ticker": "NESN.SW"}], indices=["FTSE250", "SPI"])["state"] == "OK")
+    ck("ISA-1077 NEGATIVE CONTROL: a single-index group is OK (the constituents component carries it)",
+       index_coverage("NASDAQ", [{"ticker": "AAPL"}], indices=["NASDAQ"])["state"] == "OK")
+    ck("ISA-1077 WIRING: index_coverage is an ANCILLARY component read from GROUP_INDICES by AST (no import)",
+       "index_coverage" in ANCILLARY and (_group_indices(HERE) or {}).get("F250-SPI") == ["FTSE250", "SPI"])
     # ISA-0727 B: --write runs the approved-pending watch on this screen's frame (structural, one writer)
     _scsrc = open(os.path.abspath(__file__), encoding="utf-8").read()
     ck("ISA-0727 B WIRING: --write runs capital_decision_engine --watch-receipt on screen_history/<date>_<GROUP>_full_data.csv",

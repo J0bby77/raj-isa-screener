@@ -209,6 +209,13 @@ def nav_price_at(sedol, on_date, universe=None):
     #   splice reach the transfer re-valuation too. An ACC class's raw close IS its unit price; an INC class's
     #   series is dividend-reinvested, so a past point is BELOW the traded price by the distributions since -
     #   said on the row, never silently (ISA-0946).
+    # ⚑ ISA-0946 (P10ak R22): a POINT valuation reads the declared UNIT-PRICE view (an INC class's raw close, provenance
+    #   recorded), never the dividend-reinvested return series. Unavailable -> typed refusal (cost basis, INELIGIBLE).
+    if str(u.get("acc_or_inc") or "").lower() == "inc" and not u.get("local_series"):
+        up = fp.unit_price_at(sedol, u, on_date, max_back_days=7)
+        if up.get("state") != "OK":
+            return None, "unit price UNAVAILABLE for %s: %s (ISA-0946)" % (sym, up.get("why"))
+        return up["price"], f"{sym} raw close {up['price']:.4f} @{up['date']} (unit price, {up['source']}; ISA-0946)"
     try:
         series = fp.nav_series_for(sedol, u)
     except Exception as e:                                              # noqa: BLE001
@@ -218,10 +225,7 @@ def nav_price_at(sedol, on_date, universe=None):
     hit = fp._nav_on_or_before(series, on_date, max_back_days=7)
     if not hit:
         return None, f"no NAV within 7d on/before {on_date} for {sym}"
-    _inc = str(u.get("acc_or_inc") or "").lower() == "inc" and not u.get("local_series")
-    return hit[1], (f"{sym} close {hit[1]:.4f} @{hit[0]}"
-                    + (" (INC class: dividend-reinvested series, below the traded price by later distributions - ISA-0946)"
-                       if _inc else ""))
+    return hit[1], f"{sym} close {hit[1]:.4f} @{hit[0]}"
 
 
 def build_flows(entries, sedols, lineage=None, price_at=None, universe=None):

@@ -173,7 +173,18 @@ def fund_sigma(sedol, universe=None, nav_dir=None):
     uni = universe if universe is not None else (_read("fund_universe.json").get("funds") or {})
     f = uni.get(sedol) or {}
     isin, ysym = f.get("isin"), f.get("yf_symbol")
-    nc = Path(nav_dir) if nav_dir else HERE / "nav_cache"
+    if nav_dir is None:                                                 # ⚑ ISA-0945 (P10ak R22): THE door, never a stem glob
+        import fund_performance as _fp945
+        if not f or not _fp945.nav_cached(f):
+            return Missing("no NAV series for %s through the NAV door — volatility is UNMEASURED, never "
+                           "borrowed from the sleeve (R2.10)" % sedol), None
+        try:
+            _ser945 = _fp945.nav_series_for(sedol, f) or []
+        except Exception as _e945:                                      # noqa: BLE001
+            return Missing("NAV door refused %s (%s: %s) — volatility UNMEASURED" % (sedol, type(_e945).__name__, _e945)), None
+        rows = sorted((d_.isoformat()[:10], float(c)) for d_, c in _ser945)
+        return _sigma_from_rows(sedol, rows, "fund_performance.nav_series_for (door, ISA-0945)")
+    nc = Path(nav_dir)
     if not nc.is_dir():
         return Missing("nav_cache/ is absent"), None
     path = None
@@ -192,14 +203,19 @@ def fund_sigma(sedol, universe=None, nav_dir=None):
                 rows.append((r["date"], float(r["close"])))
             except Exception:                                       # noqa: BLE001
                 continue
-    rows.sort()
+    return _sigma_from_rows(sedol, rows, "nav_cache/%s" % path.name)
+
+
+def _sigma_from_rows(sedol, rows, source):
+    """ISA-0945: the ONE sigma calculation over [(iso date, close)] - the door route and the fixture seam share it."""
+    rows = sorted(rows)
     me = {}
     for d_, c in rows:
         me[d_[:7]] = c
     ks = sorted(me)
     rets = [me[b] / me[a] - 1.0 for a, b in zip(ks, ks[1:]) if me[a] > 0]
     n = len(rets)
-    win = {"file": path.name, "n_months": n,
+    win = {"file": source, "n_months": n,
            "window": [ks[0], ks[-1]] if ks else None, "min_months": SIGMA_MIN_MONTHS}
     if n < SIGMA_MIN_MONTHS:
         return Missing("SHORT_WINDOW: %d monthly observations against a declared minimum of %d. A "
@@ -210,8 +226,8 @@ def fund_sigma(sedol, universe=None, nav_dir=None):
     var = sum((x - m) ** 2 for x in rets) / (n - 1)
     sd = math.sqrt(var * 12.0) * 100.0
     win["se_of_sigma_pp"] = round(sd / math.sqrt(2.0 * (n - 1)), 4)
-    return Metric(round(sd, 4), ks[-1] + "-01", "nav_cache/%s, monthly month-end, %d obs"
-                  % (path.name, n), unit="pct_pa",
+    return Metric(round(sd, 4), ks[-1] + "-01", "%s, monthly month-end, %d obs"
+                  % (source, n), unit="pct_pa",
                   note="MEASURED. SE ~ sigma/sqrt(2(n-1)); second moments converge where first "
                        "moments do not — that is what licenses this term."), win
 
@@ -611,14 +627,16 @@ def selftest(verbose=True) -> int:
     DRIFT = 0.005          # +0.5pp per month on every fund's realised return
     nd = tmp / "nav_drift"
     nd.mkdir()
-    for p in sorted((HERE / "nav_cache").glob("*.csv")):
-        src_rows = []
-        with p.open(encoding="utf-8") as fh:
-            for row in csv.DictReader(fh):
-                try:
-                    src_rows.append((row["date"], float(row["close"])))
-                except Exception:                                   # noqa: BLE001
-                    continue
+    import fund_performance as _fp945
+    _uni945 = _read("fund_universe.json").get("funds") or {}
+    for _sd945, _u945 in sorted(_uni945.items()):          # ISA-0945: the production route is the door - so is the fixture
+        if str(_sd945).startswith("_") or not _fp945.nav_cached(_u945):
+            continue
+        try:
+            src_rows = [(d_.isoformat()[:10], float(c_)) for d_, c_ in (_fp945.nav_series_for(_sd945, _u945) or [])]
+        except Exception:                                           # noqa: BLE001
+            continue
+        p = Path(_sd945 + ".csv")
         # month-end only: fund_sigma reduces to month-ends anyway, and applying the drift per
         # DAILY row would give months with more trading days more drift — which perturbs the
         # second moment and would make this control fail for a reason that is not the property.
@@ -684,10 +702,19 @@ def selftest(verbose=True) -> int:
     ck("it charges CONCENTRATION and credits diversification, in the direction compounding "
        "actually works — Polar (28.1% vol) is penalised, and the sleeve level barely moves",
        rows["B42W4J8"]["terms"]["geometric_adjustment_pct"] < -2.0)
-    ck("R4.3: a REFUSED adjustment is applied as zero and DECLARED AS SUCH, never silently — "
-       "Ranmore's 38-month window is below the declared minimum and says so on the row",
-       rows["BR2Q8G6"]["terms"]["geometric_adjustment_basis"].startswith("REFUSED")
-       and any("APPLIED_AS_ZERO_AND_DECLARED" in c for c in rows["BR2Q8G6"]["caveats"]))
+    # ISA-0945 (Raj 15-Dec-2026): Ranmore's sigma reads its declared ISA-0919 splice through the door (198 months), so
+    #   its adjustment is now APPLIED; the R4.3 refusal is proven on a genuinely short fixture series instead.
+    ck("ISA-0945: Ranmore's sigma is measured on its declared splice through the door - the adjustment is APPLIED",
+       not str(rows["BR2Q8G6"]["terms"]["geometric_adjustment_basis"]).startswith("REFUSED"))
+    _sh945 = tmp / "nav_short"
+    _sh945.mkdir()
+    with (_sh945 / "SHORTF.csv").open("w", encoding="utf-8", newline="") as fh:
+        w_ = csv.writer(fh)
+        w_.writerow(["date", "close"])
+        w_.writerows([("%04d-%02d-28" % (2023 + (i // 12), i % 12 + 1), 100.0 + i) for i in range(38)])
+    _s945, _w945 = fund_sigma("SHORTF", {"SHORTF": {}}, str(_sh945))
+    ck("R4.3: a short window is REFUSED and DECLARED AS SUCH, never silently (38 months < the declared minimum)",
+       not is_present(_s945) and "SHORT_WINDOW" in str(_s945))
 
     # ── absent is not zero; refusals name themselves ─────────────────────────────────────────
     half = dict(MFIX)

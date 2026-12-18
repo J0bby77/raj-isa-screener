@@ -14,6 +14,9 @@ STAGES (each one call, each < 180 s, each idempotent and resumable):
   --stage run     run monthly_isa_prerun.py in the workspace (re-run unchanged until the completion
                   token appears; the scheduled task's own re-run protocol, ISA-0780)
   --stage fetch   (optional) the Step 2 metrics fetch, in the workspace
+  --stage nearmiss (after fetch, before the post-fetch run) the capture-only A2 near-miss batch in its OWN provider
+                  window (ISA-1070): waits until NEARMISS_WINDOW_GAP_S after the fetch's COMPLETE row, then runs
+                  fetch_watchlist_metrics --near-miss-only; no COMPLETE fetch since the sync -> COMPLETE, skipped (typed)
   --stage commit  copy every file the run CREATED or CHANGED back to LIVE: refuses if the same LIVE file
                   changed since the sync (conflict), backs up every overwritten LIVE file first, rewrites
                   the workspace root to the LIVE root in text outputs, replaces atomically, then VERIFIES
@@ -905,10 +908,107 @@ def _selftest() -> int:
         os.environ.pop("ISA_PRERUN_SYNC_MANIFEST", None)
     ok("ISA-0922 NEGATIVE CONTROL: a stale inherited ISA_PRERUN_SYNC_MANIFEST is overwritten with this occurrence's",
        "/stale/other_occurrence" not in open(_r6["log"], encoding="utf-8").read(), _r6)
+    # ── ISA-1070 (P10ak R22): the near-miss batch has its OWN provider window (stage nearmiss) ─────────────────
+    _p1070 = [sys.executable, "-c", "print('NEARMISS_DONE a2_near_miss=3/4 state=OK rate_limited=0')"]
+    _sl1070 = []
+    _r1070 = stage_nearmiss(live2, occ2, "dec_2026", wsb2, cmd=_p1070, ensure_fn=_ens993(), sleep=_sl1070.append)
+    ok("⚑ ISA-1070 MUST-FIRE: after a COMPLETE fetch the stage waits out the window gap, runs the batch and records its counter",
+       _r1070["status"] == "COMPLETE" and _r1070.get("near_miss", "").startswith("a2_near_miss=3/4") and len(_sl1070) == 1
+       and 0 < _sl1070[0] <= NEARMISS_WINDOW_GAP_S, (_r1070, _sl1070))
+    _sl1070b = []
+    _r1070b = stage_nearmiss(live2, occ2, "dec_2026", wsb2, cmd=_p1070, ensure_fn=_ens993(), sleep=_sl1070b.append,
+                             utcnow=lambda: datetime.datetime.utcnow() + datetime.timedelta(seconds=NEARMISS_WINDOW_GAP_S + 5))
+    ok("ISA-1070 NEGATIVE CONTROL: once the gap has elapsed the stage does not wait", _r1070b["status"] == "COMPLETE" and _sl1070b == [],
+       (_r1070b, _sl1070b))
+    _r1070c = stage_nearmiss(live2, occ3, "dec_2026", wsb2, cmd=[sys.executable, "-c", "raise SystemExit(9)"], ensure_fn=_ens993())
+    ok("ISA-1070 NEGATIVE CONTROL: no COMPLETE fetch since the sync -> typed skip, the batch never runs",
+       _r1070c["status"] == "COMPLETE" and _r1070c.get("near_miss_state") == "SKIPPED_NO_DECISION_FETCH", _r1070c)
+    _r1070d = stage_nearmiss(live2, occ2, "dec_2026", wsb2, cmd=[sys.executable, "-c", "print('no token')"], ensure_fn=_ens993(),
+                             sleep=lambda s: None)
+    ok("ISA-1070 MUST-FIRE: no NEARMISS_DONE token -> INCOMPLETE (re-run the stage)", _r1070d["status"] == "INCOMPLETE", _r1070d)
     shutil.rmtree(base2, ignore_errors=True)
     shutil.rmtree(base, ignore_errors=True)
     print("prerun_runner selftest: %d FAIL(s)" % len(fails))
     return len(fails)
+
+
+# ⚑ ISA-1070 (P10ak R22): R18/R19 SHADOWs measured Yahoo 429 for 23-24 of 80 near-miss names fetched straight after the
+#   78-name decision fetch (a per-window request count; a 4 s retry recovered none). The batch now has its own stage and
+#   starts no sooner than this many seconds after the decision fetch completed. Capture-only; no capital consumer.
+NEARMISS_WINDOW_GAP_S = 60.0
+NEARMISS_DONE_TOKEN = "NEARMISS_DONE"
+
+
+def _parse_at(x):
+    try:
+        return datetime.datetime.fromisoformat(str(x).replace("Z", ""))
+    except Exception:                                                   # noqa: BLE001
+        return None
+
+
+def stage_nearmiss(live_inv: str, occurrence: str, month: str, ws_base: Optional[str] = None,
+                   timeout_s: int = 170, pylibs: Optional[str] = None, cmd: Optional[List[str]] = None,
+                   ensure_fn=None, sleep=time.sleep, utcnow=None) -> dict:
+    """ISA-1070: the A2 near-miss batch in its own provider window (see NEARMISS_WINDOW_GAP_S). Terminal token
+    NEARMISS_DONE -> COMPLETE (the batch's own typed state rides on the row); anything else INCOMPLETE (re-run)."""
+    import re as _re1070
+    if not isinstance(month, str) or not _re1070.fullmatch(r"[a-z]{3}_[0-9]{4}", month):
+        raise RunnerRefused("MONTH_REQUIRED: --stage nearmiss needs --month <mmm_yyyy> (got %r)" % (month,))
+    ws = workspace_for(occurrence, ws_base)
+    if not os.path.exists(os.path.join(ws, "sync_manifest.json")):
+        raise RunnerRefused("NOT_SYNCED: run --stage sync first")
+    rows = ledger_rows(live_inv, occurrence)
+    last_sync = max((i for i, r in enumerate(rows) if r.get("stage") == "sync"), default=-1)
+    done = [r for r in rows[last_sync + 1:] if r.get("stage") == "fetch" and r.get("status") == "COMPLETE"]
+    if not done:
+        row = {"occurrence": occurrence, "stage": "nearmiss", "status": "COMPLETE", "secs": 0.0,
+               "near_miss_state": "SKIPPED_NO_DECISION_FETCH",
+               "why": "no COMPLETE fetch since the sync - the batch needs the decision population first"}
+        _ledger(live_inv, row)
+        return row
+    t_f = _parse_at(done[-1].get("at"))
+    now = (utcnow or datetime.datetime.utcnow)()
+    wait = max(0.0, NEARMISS_WINDOW_GAP_S - ((now - t_f).total_seconds() if t_f else 0.0))
+    ws_inv = os.path.join(ws, "ISA", os.path.basename(live_inv))
+    _drop_phase(ws)
+    cmd = cmd or [sys.executable, "fetch_watchlist_metrics.py", "--near-miss-only",
+                  "--out", "watchlist_metrics_%s.json" % month, "--month-label", month]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    try:
+        import framework_integrity as _fi1070
+        env = _fi1070.child_env(env, _fi1070.latest_prerun_binding(ws_inv))
+    except Exception:                                                   # noqa: BLE001
+        pass
+    rt = None
+    if not pylibs or not os.path.isdir(pylibs):
+        try:
+            rt = (ensure_fn or _ensure_runtime_packages)()
+        except Exception as exc:                                        # noqa: BLE001
+            rt = {"state": "UNAVAILABLE", "why": "%s: %s" % (type(exc).__name__, exc)}
+        pylibs = rt.get("target") if rt.get("state") in ("PRESENT", "INSTALLED") else None
+        if rt.get("state") not in ("PRESENT", "INSTALLED"):
+            row = {"occurrence": occurrence, "stage": "nearmiss", "status": "INCOMPLETE",
+                   "reason": "RUNTIME_PACKAGES_UNAVAILABLE", "runtime_packages": rt, "secs": 0.0}
+            _ledger(live_inv, row)
+            return row
+    if pylibs:
+        env["PYTHONPATH"] = pylibs + os.pathsep + env.get("PYTHONPATH", "")
+    _ledger(live_inv, {"occurrence": occurrence, "stage": "nearmiss", "status": "STARTED", "window_gap_wait_s": round(wait, 1)})
+    if wait > 0:
+        sleep(wait)
+    t0 = time.time()
+    try:
+        r = subprocess.run(cmd, cwd=ws_inv, capture_output=True, text=True, timeout=timeout_s, env=env)
+        out = (r.stdout or "") + (r.stderr or "")
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+    line = [l for l in out.splitlines() if l.startswith(NEARMISS_DONE_TOKEN)]
+    status = "COMPLETE" if line else "INCOMPLETE"
+    row = {"occurrence": occurrence, "stage": "nearmiss", "status": status, "secs": round(time.time() - t0, 1),
+           "window_gap_wait_s": round(wait, 1), "near_miss": (line[-1][len(NEARMISS_DONE_TOKEN):].strip() if line else None),
+           "tail": out[-600:]}
+    _ledger(live_inv, row)
+    return row
 
 
 def main(argv=None) -> int:
@@ -932,6 +1032,8 @@ def main(argv=None) -> int:
             r = stage_run(live_inv, occ, ws_base, timeout_s=int(opt("--timeout", "170")))
         elif st == "fetch":
             r = stage_fetch(live_inv, occ, opt("--month"), ws_base, pylibs=opt("--pylibs"))
+        elif st == "nearmiss":
+            r = stage_nearmiss(live_inv, occ, opt("--month"), ws_base, pylibs=opt("--pylibs"))
         elif st == "commit":
             r = stage_commit(live_inv, occ, ws_base)
         else:

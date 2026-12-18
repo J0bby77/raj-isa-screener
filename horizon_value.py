@@ -1247,6 +1247,7 @@ def shadow_month(month_label, *, root=None, as_of=None, hurdle_pct=None, records
                 # only the A2 case carries the kind: a decision case's dict is hashed into the engine's
                 # security_input_hash (amendment base) and must stay byte-identical (parity)
                 c["population_kind"] = A2_NEAR_MISS_KIND
+                c["a2_er_pct"] = _a2_q(r.get("scored") or {})      # ISA-1069 B: near-miss cases only (decision cases untouched)
             return c
         cases = [_mk(r) for r in records]
         a2_cases = [_mk(r) for r in _a2_recs]
@@ -1330,16 +1331,26 @@ def _screen_near_misses(screen_dir, as_of, floor, band, window_days):
         frames.append(os.path.basename(p))
         try:
             for r in _csv.DictReader(open(p, encoding="utf-8")):
-                er = _num(r.get("expected_return_12_24m"))
+                # ISA-1069 B (P10aj R21): the near-miss band is measured on the A2 quantity (what A2 excludes)
+                er = _a2_q(r)
                 t = r.get("ticker")
                 if t and er is not None and r.get("final_status") == "CANDIDATE_RANKABLE" and floor - band <= er < floor:
-                    rows[t] = {"ticker": t, "additive_er_pct": round(er, 2), "screen": os.path.basename(p)[:-14],
-                               "er_state": r.get("er_state")}
+                    rows[t] = {"ticker": t, "additive_er_pct": _num(r.get("expected_return_12_24m")), "a2_er_pct": round(er, 2),
+                               "screen": os.path.basename(p)[:-14], "er_state": r.get("er_state")}
                 elif t in rows and er is not None and not (floor - band <= er < floor):
                     rows.pop(t, None)                   # a later sighting outside the band supersedes (latest wins)
         except Exception:                                               # noqa: BLE001
             continue
-    return sorted(rows.values(), key=lambda x: -x["additive_er_pct"]), frames
+    return sorted(rows.values(), key=lambda x: -x["a2_er_pct"]), frames
+
+
+def _a2_q(row):
+    """ISA-1069 B: the A2 quantity of a screen row / scored record via expected_return.a2_quantity (one home)."""
+    try:
+        import expected_return as _er_mod
+        return _er_mod.a2_quantity(row)[0]
+    except Exception:                                                   # noqa: BLE001
+        return _num((row or {}).get("expected_return_12_24m"))
 
 
 def a2_false_negative_monitor(hv_doc, *, screen_dir=None, as_of=None, floor_pct=None,
@@ -1362,12 +1373,28 @@ def a2_false_negative_monitor(hv_doc, *, screen_dir=None, as_of=None, floor_pct=
               for c in cases if c.get("er_pct") is not None and c.get("additive_er_pct") is not None
               and c["additive_er_pct"] < floor <= c["er_pct"]]
         vm = [x for x in fn if x["valid_mechanical"]]
+        # ISA-1069 B (P10aj R21): A2 now compares the TERMINAL-CONSISTENT quantity; the exclusion evidence is A2 < floor <=
+        #   ER12 on that quantity (the additive pair above stays as the diagnostic). Near-misses whose fresh measures BOTH
+        #   clear the floor are NAMED (screen-cadence latency, not an A2 defect).
+        def _a2c(c):
+            return c.get("a2_er_pct") if c.get("a2_er_pct") is not None else c.get("additive_er_pct")
+        a2fn = [{"ticker": c.get("ticker"), "a2_er_pct": _a2c(c), "additive_er_pct": c.get("additive_er_pct"),
+                 "er12_pct": c.get("er_pct"), "state": c.get("state"), "valid_mechanical": c.get("state") == VALID}
+                for c in cases if c.get("er_pct") is not None and _a2c(c) is not None and _a2c(c) < floor <= c["er_pct"]]
+        a2vm = [x for x in a2fn if x["valid_mechanical"]]
+        both = [c.get("ticker") for c in a2c if c.get("er_pct") is not None and _a2c(c) is not None
+                and _a2c(c) >= floor and c["er_pct"] >= floor]
         out = {"state": "OK", "floor_pct": floor, "near_miss_band_pp": band_pp, "as_of": as_of,
+               "a2_quantity_basis": "TERMINAL_CONSISTENT_A2 (ISA-1069 B)",
+               "a2_fail_er12_pass": a2fn, "n_a2_fail_er12_pass": len(a2fn),
+               "a2_valid_mechanical_excluded": [x["ticker"] for x in a2vm],
+               "near_miss_pass_both": both, "n_near_miss_pass_both": len(both),
                "n_hv_cases": len(cases), "n_a2_near_miss_cases": len(a2c), "n_jointly_quantified": sum(1 for c in cases if c.get("er_pct") is not None
                                                                     and c.get("additive_er_pct") is not None),
                "additive_fail_er12_pass": fn, "n_additive_fail_er12_pass": len(fn),
                "valid_mechanical_excluded": [x["ticker"] for x in vm], "n_valid_mechanical_excluded": len(vm),
-               "verdict": "VALID_MECHANICAL_EXCLUDED" if vm else "NO_VALID_EXCLUSION",
+               "verdict": "VALID_MECHANICAL_EXCLUDED" if a2vm else "NO_VALID_EXCLUSION",
+               "additive_verdict": "VALID_MECHANICAL_EXCLUDED" if vm else "NO_VALID_EXCLUSION",
                "rule": "A2 changes ONLY on evidence: VALID_MECHANICAL names excluded by the additive floor (Raj 09-Dec-2026)"}
         if screen_dir and as_of:
             nm, frames = _screen_near_misses(screen_dir, as_of, floor, band_pp, window_days)

@@ -71,6 +71,34 @@ except Exception:                    # standalone/self-test safety — never blo
     _cfg = None
 
 
+# ISA-1069 B (Raj 10-Dec-2026, P10aj R21): the A2 deployment-floor quantity is TERMINAL-CONSISTENT with the capital
+#   authority (horizon-value ER12): additive E[r] + cash dividend yield (er_yield, now captured at the screen) + the growth x
+#   re-rate cross term. Measured 10-Dec (ISA_1069_A2_Analysis_Pack): for all nine A2 false negatives ER12 - additive = cash
+#   dividend yield + g x re-rate. The additive figure (expected_return_12_24m) stays on every row as a labelled diagnostic.
+A2_QUANTITY_BASIS = "TERMINAL_CONSISTENT_A2(additive + cash dividend yield + growth x re-rate; ISA-1069 B)"
+
+
+def a2_quantity(row, get=None):
+    """ONE home for the T1 A2 quantity of a row (screen frame, watchlist entry or scored record). Returns (value, basis).
+    A row stamped since R21 carries er_a2_terminal; an older row is derived EXACTLY from its own terms (additive +
+    er_growth x er_rerate / 100 - its er_yield is already inside the additive); a row without both terms keeps the additive,
+    typed. Pure; never raises."""
+    g_ = get or (lambda r, k: r.get(k) if isinstance(r, dict) else None)
+    try:
+        a2 = _num(g_(row, "er_a2_terminal"))
+        if a2 is not None:
+            return a2, "STAMPED"
+        add = _num(g_(row, "expected_return_12_24m"))
+        if add is None:
+            return None, "MISSING"
+        gr, rr = _num(g_(row, "er_growth")), _num(g_(row, "er_rerate"))
+        if gr is not None and rr is not None:
+            return round(add + gr * rr / 100.0, 1), "DERIVED_FROM_TERMS"
+        return add, "ADDITIVE_NO_CROSS_TERM"
+    except Exception:                                                   # noqa: BLE001
+        return None, "MISSING"
+
+
 def _c(name, default):
     return getattr(_cfg, name, default) if _cfg is not None else default
 
@@ -700,6 +728,8 @@ def compute_expected_return(*, fwd_eps_growth_pct=None, rev_growth_pct=None,
         basis.append(f"anchor_tbl={anchor_table_group or '?'}@{anchor_table_as_of}")
 
     er = round(g + (rer or 0.0) + y, 1)
+    # ISA-1069 B (P10aj R21): the growth x re-rate cross term the horizon-value ER12 compounds and the additive form omits
+    _xterm = (g * rer / 100.0) if (rer is not None and not growth_missing) else None
     # ── ISA-0721/0722 — the TYPED state of this E[r], and the identity of what it is ─────────
     if growth_missing:
         er_state = "MISSING_REQUIRED_INPUT"
@@ -717,6 +747,10 @@ def compute_expected_return(*, fwd_eps_growth_pct=None, rev_growth_pct=None,
               "growth_knee_pp": growth_knee_pp, "horizon_months": _horizon_months(),
               "regime": (str(regime).upper() if regime else None), "pit_basis": "AS_STAMPED_ON_ROW"}
     return {"expected_return_12_24m": er,
+            # ISA-1069 B: the T1 A2 quantity (terminal-consistent); the additive above is kept as a labelled diagnostic
+            "er_a2_terminal": (None if er is None else round(g + (rer or 0.0) + (_xterm or 0.0) + y, 1)),
+            "er_cross_term_pp": (None if _xterm is None else round(_xterm, 2)),
+            "er_a2_basis": A2_QUANTITY_BASIS,
             "er_state": er_state,
             "er_horizon_months": _horizon_months(),
             "er_quantity_basis": ER_QUANTITY_BASIS,
@@ -1004,7 +1038,8 @@ def record_anchor_learning(rows, *, run_date, group, base_dir=None, get=None):
     return {"path": p, "rows": n}
 
 
-STAMP_CLEARED_FIELDS = ("expected_return_12_24m", "er_growth", "er_rerate", "er_yield", "er_confidence",
+STAMP_CLEARED_FIELDS = ("expected_return_12_24m", "er_a2_terminal", "er_cross_term_pp",   # ISA-1069 B
+                        "er_growth", "er_rerate", "er_yield", "er_confidence",
                         "er_sharecount_sensitivity_pp", "er_identity", "fv_annualised_pct")
 
 
@@ -1101,7 +1136,36 @@ def apply_capital_signal_conflict(row):
     return row
 
 
+def _selftest_a2():
+    """ISA-1069 B (P10aj R21) must-fire + negatives for the terminal-consistent A2 quantity."""
+    # MUST-FIRE (VZ-like, 10-Dec SHADOW): additive 14.9 without the dividend; dividend 5.9 + cross term -> clears 15.8
+    vz = {"expected_return_12_24m": 14.9, "er_growth": 4.5, "er_rerate": 10.4}
+    v, b = a2_quantity(vz)
+    assert b == "DERIVED_FROM_TERMS" and v == round(14.9 + 4.5 * 10.4 / 100.0, 1), (v, b)
+    vzd = compute_expected_return(fwd_eps_growth_pct=4.5, dividend_yield_pct=5.9, regime="RISK_ON", current_multiple=9.0,
+                                  median_5y_multiple=12.0, anchor_xs=12.0, multiple_field="fwd_pe", sector="Communication Services")
+    _ok = (vzd["er_yield"] == 5.9 and vzd["er_rerate"] is not None and vzd["er_cross_term_pp"] is not None
+           and vzd["er_a2_terminal"] == round(vzd["er_growth"] + vzd["er_rerate"] + vzd["er_growth"] * vzd["er_rerate"] / 100.0 + 5.9, 1)
+           and vzd["er_a2_terminal"] >= 15.8 > vzd["expected_return_12_24m"] - 5.9)
+    assert _ok, (
+        "MUST-FIRE ISA-1069 B: a dividend payer's cash yield + cross term enter the A2 quantity at the screen", vzd)
+    # NEGATIVE: no dividend, no measured re-rate -> A2 == additive (unchanged)
+    nd = compute_expected_return(fwd_eps_growth_pct=12.0, regime="RISK_ON")
+    assert nd["er_a2_terminal"] == nd["expected_return_12_24m"] and nd["er_cross_term_pp"] is None, nd
+    nd0 = {"expected_return_12_24m": 12.0, "er_growth": 12.0, "er_rerate": 0.0}
+    assert a2_quantity(nd0) == (12.0, "DERIVED_FROM_TERMS"), "NEGATIVE: zero re-rate adds nothing"
+    assert a2_quantity({"expected_return_12_24m": None}) == (None, "MISSING"), "NEGATIVE: missing stays missing"
+    assert a2_quantity({"expected_return_12_24m": 9.0})[1] == "ADDITIVE_NO_CROSS_TERM", "typed when terms absent"
+    st = {"expected_return_12_24m": 14.0, "er_a2_terminal": 16.2, "er_growth": 1.0, "er_rerate": 1.0}
+    assert a2_quantity(st) == (16.2, "STAMPED"), "a stamped A2 wins (one computation)"
+    # a growth x de-rate cross term is NEGATIVE (symmetric, never only upward)
+    dn = {"expected_return_12_24m": 16.0, "er_growth": 20.0, "er_rerate": -10.0}
+    assert a2_quantity(dn)[0] == 14.0, a2_quantity(dn)
+    return 7
+
+
 def _selftest():
+    _selftest_a2()
     _TBL = {"as_of": "20260807", "group": "SP500", "basis": "sector_median",
             "multiple_by_sector": {"Technology": "fwd_pe", "Industrials": "ev_ebitda"},
             "median_by_sector": {"Technology": 19.5, "Industrials": 22.1},

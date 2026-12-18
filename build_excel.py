@@ -415,6 +415,9 @@ SUMMARY_COLS = [
     # capture is written UNKNOWN - never "USD" (R4.1). update_watchlist reads this header.
     ("",                           "Listing Currency",   "currency",                 listing_ccy,       True),
     ("",                           "Listing Ccy Basis",  "currency",                 listing_ccy_basis, True),
+    # ISA-0987 (P10aj R21): the scored listing's venue code, captured at scoring; update_watchlist reads "Exchange" and types
+    #   the candidate venue DECLARED_IN_SOURCE from it (blank when the scoring pull carried none - never a default).
+    ("",                           "Exchange",           "scoring_venue_exchange",   s,                 True),
     ("",                           "Final Status",       "final_status",             s,                 True),
     # Group 2 — Scores (3 cols)
     ("Group 2 — Scores",           "Part A (/28)",       "part_a_score",             score_int,         False),

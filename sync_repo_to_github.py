@@ -102,6 +102,11 @@ FALLBACK_WRITTEN = {
 
 # Referenced by fallback code but not needed on the fallback path, each with its reason.
 FALLBACK_EXCLUDED = {
+    # ISA-1077 / CP-A18_ISA_0498-317fe61838 (P10aj R21): named by framework_integrity (bind_vci_session) inside the screen
+    #   FALLBACK closure; a VCI run-authority session file. A screen fallback never reads it - bind_vci_session returns
+    #   UNBOUND when it is absent - so it is never synced to the public repo.
+    "vci_run_session.json": ("VCI run-authority session file (framework_integrity.bind_vci_session); never read by a screen "
+                             "fallback - UNBOUND when absent (ISA-1077, P10aj R21)"),
     # ISA-0727 B (18-Oct-2026): appended only by the local-primary screen_completion watch (capital_decision_engine);
     # build_email renders its newest row and, absent here, states "no watch recorded here" (never a silent pass).
     "capital_decision_ledger.jsonl": ("the capital receipt store; screen_completion reads only its PRESENCE to decide the watch "

@@ -632,7 +632,43 @@ def a2_near_miss_batch(ticker_meta: dict, month_label: str, out_path: str, t_run
 # ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
-def run(watchlist_path: str, out_path: str, month_label: str) -> dict:
+A2_NEAR_MISS_DEFERRED = "DEFERRED_TO_OWN_WINDOW"   # ISA-1070 (P10ak R22): the batch's own runner stage (--stage nearmiss)
+NEAR_MISS_DONE_TOKEN = "NEARMISS_DONE"
+
+
+def run_near_miss_only(out_path: str, month_label: str, batch_fn=None, clock=time.time) -> dict:
+    """ISA-1070 (P10ak R22): the capture-only A2_NEAR_MISS batch in its OWN provider window. R18/R19 SHADOWs ran it right
+    after the 78-name decision fetch and Yahoo answered 429 for 23-24 of 80 names (a per-window request count; a 4 s retry
+    recovered none). This entry point runs ONLY the batch, with its own t_run0, against the decision population already
+    written to out_path (its _meta.tickers_requested is the exclusion set) and merges the typed summary into
+    _meta.a2_near_miss. Never touches `tickers`. A missing/placeholder metrics file is a typed state, never a raise."""
+    t_run0 = clock()
+    try:
+        with open(out_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except Exception as exc:                                            # noqa: BLE001
+        res = {"state": "NO_DECISION_METRICS", "why": "%s: %s" % (type(exc).__name__, exc), "n_selected": 0, "n_captured": 0}
+        print("%s a2_near_miss=0/0 state=%s" % (NEAR_MISS_DONE_TOKEN, res["state"]), flush=True)
+        return res
+    meta = doc.setdefault("_meta", {})
+    req = list(meta.get("tickers_requested") or [])
+    if not req:
+        res = {"state": "NO_DECISION_POPULATION", "why": "metrics file has no _meta.tickers_requested (placeholder or "
+               "fast-first-pass file) - the batch needs the decision population first", "n_selected": 0, "n_captured": 0}
+    else:
+        res = (batch_fn or a2_near_miss_batch)({t: {} for t in req}, month_label, out_path, t_run0)
+    res = dict(res, window="OWN_STAGE", window_started_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    meta["a2_near_miss"] = res
+    tmp = out_path + ".nearmiss.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2, ensure_ascii=False, default=str)
+    os.replace(tmp, out_path)
+    print("%s a2_near_miss=%s/%s state=%s rate_limited=%s" % (NEAR_MISS_DONE_TOKEN, res.get("n_captured", 0),
+          res.get("n_selected", 0), res.get("state"), res.get("n_rate_limited")), flush=True)
+    return res
+
+
+def run(watchlist_path: str, out_path: str, month_label: str, near_miss_mode: str = "defer") -> dict:
     """
     Full fetch + score pipeline for all watchlist, VCI, and stock sleeve tickers.
     Returns the full output dict (also written to out_path).
@@ -913,7 +949,14 @@ def run(watchlist_path: str, out_path: str, month_label: str) -> dict:
     # `tickers` / tickers_requested (normalise_adapter, step9_pre_builder and every metrics reader see the decision
     # population only) and horizon_value keeps their cases out of `cases`. Fail-soft (R4.12): any failure is a typed
     # state in _meta.a2_near_miss and the decision population's output is unchanged.
-    _a2 = a2_near_miss_batch(ticker_meta, month_label, out_path, _t_run0)
+    # ⚑ ISA-1070 (P10ak R22): by default the batch is NOT run here - it has its own runner stage (prerun_runner
+    #   --stage nearmiss, its own provider window). near_miss_mode "inline" (CLI --near-miss-inline) is the rollback.
+    if near_miss_mode == "inline":
+        _a2 = a2_near_miss_batch(ticker_meta, month_label, out_path, _t_run0)
+    else:
+        _a2 = {"state": A2_NEAR_MISS_DEFERRED, "n_selected": 0, "n_captured": 0,
+               "why": ("ISA-1070: run in its own provider window by prerun_runner --stage nearmiss "
+                       "(fetch_watchlist_metrics --near-miss-only), which overwrites this block")}
     log.info(f"A2 near-miss capture (ISA-1068): {_a2.get('state')} "
              f"{_a2.get('n_captured', 0)}/{_a2.get('n_selected', 0)} captured")
 
@@ -1008,6 +1051,10 @@ def main():
     parser.add_argument("--preflight", action="store_true",
                         help="Local-primary preflight (yfinance/dev-shm/Yahoo). On failure prints "
                              "FALLBACK_TO_COMPOSIO and exits 3. Default off = pre-run unchanged.")
+    parser.add_argument("--near-miss-only", dest="near_miss_only", action="store_true",
+                        help="ISA-1070: run ONLY the capture-only A2 near-miss batch against an existing --out file")
+    parser.add_argument("--near-miss-inline", dest="near_miss_inline", action="store_true",
+                        help="ISA-1070 rollback: run the near-miss batch inside the decision fetch (R18 behaviour)")
     parser.add_argument("--workers", type=int, default=None,
                         help=f"Concurrent fetch workers (default {FETCH_WORKERS_DEFAULT}, "
                              f"hard max {FETCH_WORKERS_MAX} — Yahoo rate-limits above that). "
@@ -1035,7 +1082,10 @@ def main():
         except Exception:
             pass
 
-    run(watchlist_path, out_path, month_label)
+    if getattr(args, "near_miss_only", False):
+        run_near_miss_only(out_path, month_label)
+        return
+    run(watchlist_path, out_path, month_label, near_miss_mode="inline" if getattr(args, "near_miss_inline", False) else "defer")
 
 
 
@@ -1102,7 +1152,32 @@ def _selftest():
         "⚑ ISA-1068 MUST-FIRE: a rate-limited near-miss name is retried once and recovered", _r19, _calls)
     assert _calls["BAD"] == 1 and _e19.get("BAD") == "404 Not Found", (
         "ISA-1068 NEGATIVE CONTROL: a non-429 failure is not retried", _calls, _e19)
-    print("fetch_watchlist_metrics selftest OK (ISA-0720 pre-run forward path; ISA-1068 near-miss batch + 429 retry)")
+    # ISA-1070 (P10ak R22): the batch has its own window - run_near_miss_only merges into _meta, never touches tickers
+    _p70 = os.path.join(_sd68, "wm70.json")
+    with open(_p70, "w", encoding="utf-8") as _fh70:
+        json.dump({"_meta": {"tickers_requested": ["HELD", "DEC1"], "a2_near_miss": {"state": A2_NEAR_MISS_DEFERRED}},
+                   "tickers": {"HELD": {"x": 1}, "DEC1": {"x": 2}}}, _fh70)
+    _seen70 = {}
+
+    def _b70(meta, month, outp, t0):
+        _seen70.update(meta=sorted(meta), t0=t0)
+        return {"state": "OK", "n_selected": 4, "n_captured": 4, "n_rate_limited": 0}
+    _t70 = time.time()
+    _r70 = run_near_miss_only(_p70, "dec_2026", batch_fn=_b70, clock=lambda: _t70)
+    _d70 = json.load(open(_p70, encoding="utf-8"))
+    assert (_seen70.get("meta") == ["DEC1", "HELD"] and _seen70.get("t0") == _t70 and _r70["window"] == "OWN_STAGE"
+            and _d70["_meta"]["a2_near_miss"]["n_captured"] == 4 and _d70["tickers"] == {"HELD": {"x": 1}, "DEC1": {"x": 2}}), (
+        "⚑ ISA-1070 MUST-FIRE: the near-miss-only stage starts its OWN window (t_run0 = its own start), excludes the decision "
+        "population, merges _meta.a2_near_miss and leaves tickers untouched", _r70, _seen70, _d70)
+    with open(_p70, "w", encoding="utf-8") as _fh70:
+        json.dump({"_meta": {}, "tickers": {}, "_warning": "--skip-fetch"}, _fh70)
+    _n70 = run_near_miss_only(_p70, "dec_2026", batch_fn=lambda *a: 1 / 0)
+    assert _n70["state"] == "NO_DECISION_POPULATION" and _n70["n_captured"] == 0, (
+        "ISA-1070 NEGATIVE CONTROL: a placeholder metrics file is a typed state and the batch never runs", _n70)
+    _m70 = run_near_miss_only(os.path.join(_sd68, "absent.json"), "dec_2026", batch_fn=lambda *a: 1 / 0)
+    assert _m70["state"] == "NO_DECISION_METRICS", ("ISA-1070 NEGATIVE CONTROL: no metrics file is typed, never a raise", _m70)
+    print("fetch_watchlist_metrics selftest OK (ISA-0720 pre-run forward path; ISA-1068 near-miss batch + 429 retry; "
+          "ISA-1070 own-window stage)")
     return 0
 
 if __name__ == "__main__":

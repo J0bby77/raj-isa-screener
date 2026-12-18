@@ -44,10 +44,25 @@ try:
     from vci_screener import UNIVERSE
 except Exception:
     UNIVERSE = {}
+try:                                                     # ISA-1081: the cap band's ONE home is the screener (R4.4)
+    from vci_screener import MIN_MKTCAP, MAX_MKTCAP
+except Exception:                                        # noqa: BLE001 - never a silent default: the gate refuses
+    MIN_MKTCAP = MAX_MKTCAP = None
 
 INV_DIR = os.path.dirname(os.path.abspath(__file__))
 THEME_OPP_PATH = os.path.join(INV_DIR, "theme_opportunity.json")
 WEIGHTS = {"trajectory": 0.40, "opportunity": 0.35, "traction": 0.25}
+
+# ⚑ ISA-1081 (P10ak R22): ADMISSIBILITY BEFORE RANKING. The 13-Dec VCI run's first prescore pass ranked STEM (~$7M cap) #1
+#   on degraded data and Nov-2026 ranked CDPYF (a Canadian apartment REIT tagged to theme 3); the percentile ranking had no
+#   cap band, data-sufficiency or sector check, so a data hole or a mis-tag could take a Stage-1 slot. A refused name is
+#   NAMED (ticker + reasons) in the printed table and the ranked JSON and is NOT in the percentile denominator.
+#   Part A has 13 metrics of max 2 (effective_denom / 2 = metrics measured). Dec-2026 cache: 7..11 measured.
+PRESCORE_MIN_MEASURED_PART_A = 8
+# Sectors never admissible for any theme (Yahoo `sector`), and per-theme additions. A name whose sector was not
+# captured is REFUSED (R4.3: a null never passes a control) - the 10-Jan run re-pulls every name with its sector.
+PRESCORE_SECTOR_EXCLUDED_ALL = ("Real Estate",)
+PRESCORE_SECTOR_EXCLUDED_BY_THEME = {}
 
 
 # --------------------------------------------------------------------------
@@ -115,7 +130,9 @@ def pull_raw(sym, theme_id, theme_opp):
         "inflection_flag": sc.inflection_flag(d),
         "pre_inflection_override": pre_inflection,
         "scored": datetime.now().strftime("%Y-%m-%d"),
+        "sector": d.get("sector"), "industry": d.get("industry"),     # ISA-1081: the admissibility gate reads these
         "scoring_venue": sc._scoring_venue(d, sym),     # ISA-0588: venue at SCORING
+        "rev_measured": None if d.get("error") else any(v is not None for v in (d.get("rev") or {}).values()),   # ISA-1079
     }
 
 
@@ -139,8 +156,48 @@ def percentiles(values):
     return out
 
 
+def admissibility(r) -> dict:
+    """ISA-1081: ADMITTED | REFUSED (reasons named). Never a default: an unknown band, cap or sector refuses."""
+    why = []
+    cap = r.get("mktcap")
+    if MIN_MKTCAP is None or MAX_MKTCAP is None:
+        why.append("CAP_BAND_UNDECLARED (vci_screener MIN_MKTCAP/MAX_MKTCAP unreadable)")
+    elif not isinstance(cap, (int, float)) or cap <= 0:
+        why.append("CAP_UNMEASURED")
+    elif not (MIN_MKTCAP <= cap <= MAX_MKTCAP):
+        why.append("OUT_OF_CAP_BAND (%.2fbn outside %.1fbn-%.0fbn)" % (cap / 1e9, MIN_MKTCAP / 1e9, MAX_MKTCAP / 1e9))
+    den = r.get("part_a_denom")
+    n_meas = int(den // 2) if isinstance(den, (int, float)) else None
+    if n_meas is None or n_meas < PRESCORE_MIN_MEASURED_PART_A:
+        why.append("DATA_STARVED (%s of 13 Part A metrics measured < %d)" % (n_meas, PRESCORE_MIN_MEASURED_PART_A))
+    if r.get("rev_measured") is False:
+        why.append("REVENUE_UNMEASURED")
+    sec = r.get("sector")
+    if not sec or sec == "Unknown":
+        why.append("SECTOR_UNKNOWN")
+    elif sec in PRESCORE_SECTOR_EXCLUDED_ALL or sec in PRESCORE_SECTOR_EXCLUDED_BY_THEME.get(r.get("theme"), ()):
+        why.append("SECTOR_NOT_ALLOWED_FOR_THEME (%s, theme %s)" % (sec, r.get("theme")))
+    return {"state": "REFUSED" if why else "ADMITTED", "reasons": why}
+
+
+def refused_rows(cache):
+    """ISA-1081: the refused names with their reasons (named in the table and the ranked JSON)."""
+    out = []
+    for r in cache.values():
+        if "error" in r:
+            continue
+        a = admissibility(r)
+        if a["state"] == "REFUSED":
+            out.append({"ticker": r.get("ticker"), "theme": r.get("theme"), "mktcap": r.get("mktcap"),
+                        "sector": r.get("sector"), "part_a_denom": r.get("part_a_denom"), "qms": None,
+                        "admissibility": a})
+    return sorted(out, key=lambda x: str(x["ticker"]))
+
+
 def rank_cache(cache):
-    rows = [r for r in cache.values() if "error" not in r]
+    rows = [r for r in cache.values() if "error" not in r and admissibility(r)["state"] == "ADMITTED"]   # ISA-1081
+    for r in rows:
+        r["admissibility"] = {"state": "ADMITTED", "reasons": []}
     if not rows:
         return []
     tp = percentiles([r["trajectory_raw"] for r in rows])
@@ -299,6 +356,15 @@ def main():
               f"cached_total={len(cache)} universe={len(targets)}")
 
     rows = rank_cache(cache)
+    _ref1081 = refused_rows(cache)                                                  # ISA-1081: admissibility, named
+    if _ref1081:
+        print()
+        print("  ADMISSIBILITY (ISA-1081): %d refused before ranking: " % len(_ref1081)
+              + "; ".join("%s [%s]" % (x["ticker"], ", ".join(x["admissibility"]["reasons"])) for x in _ref1081))
+    _refuse = sc.field_coverage_refusal([r.get("rev_measured") for r in rows])     # ISA-1079: never rank holed data
+    if _refuse:
+        print("\n  ✖ " + _refuse)
+        sys.exit(4)
     print_table(rows, advance_n=args.advance)
     if args.advance:
         # ISA-0769: THE Stage-1 population. A failure here is a HARD failure of the VCI review path -
@@ -319,7 +385,7 @@ def main():
             json.dump(uni, open(args.universe_out, "w", encoding="utf-8"), indent=1, default=str)
             print(f"  Review universe written: {args.universe_out}")
     if args.json_out:
-        json.dump(rows, open(args.json_out, "w", encoding="utf-8"), indent=2, default=str)
+        json.dump(rows + _ref1081, open(args.json_out, "w", encoding="utf-8"), indent=2, default=str)   # ISA-1081: refusals named
         print(f"\nRanked JSON written: {args.json_out}")
     print(f"\nCache: {cache_path()}  ({len([r for r in cache.values() if 'error' not in r])} scored)")
 
@@ -358,6 +424,30 @@ def _selftest():
     _u = _vru.build([{"ticker": "ALAB", "qms": 90}], 1, held=_h, watchlist=["IONQ"])
     assert {m["key"] for m in _u["members"]} == {"ALAB", "QBTS", "IONQ"}, \
         ("MUST-FIRE (ISA-0769): QMS top-N alone must NEVER be the Stage-1 set - held/watchlist are in", _u); n += 1
+    # ISA-1079 (P10ai R20): the ranking refuses holed data through the scorer's one refusal
+    _src = open(os.path.abspath(__file__), encoding="utf-8").read()
+    assert 'sc.field_coverage_refusal([r.get("rev_measured") for r in rows])' in _src and '"rev_measured":' in _src, \
+        "WIRING ISA-1079: prescore rows carry rev_measured and rank_cache output passes the coverage refusal"; n += 1
+    assert sc.field_coverage_refusal([False] * 10) and sc.field_coverage_refusal([True] * 10) is None, \
+        "MUST-FIRE / NEGATIVE ISA-1079: an all-holed cache refuses, a measured one ranks"; n += 1
+    # ISA-1081 (P10ak R22): admissibility before ranking
+    def _row(t, cap, den=20, sec="Technology", rev=True, theme=1, tr=0.5):
+        return {"ticker": t, "theme": theme, "mktcap": cap, "part_a_denom": den, "sector": sec, "rev_measured": rev,
+                "trajectory_raw": tr, "opportunity_raw": 1.0, "traction_raw": 0.5}
+    _c = {"ALAB": _row("ALAB", 32.7e9, 22), "STEM": _row("STEM", 7.5e6, 18, "Utilities", theme=3, tr=0.99),
+          "CDPYF": _row("CDPYF", 3.3e9, 16, "Real Estate", theme=3, tr=0.98), "STARV": _row("STARV", 2e9, 14),
+          "NOSEC": _row("NOSEC", 2e9, 20, None), "BIG": _row("BIG", 80e9, 22)}
+    _rk = [r["ticker"] for r in rank_cache(_c)]
+    _rf = {x["ticker"]: x["admissibility"]["reasons"] for x in refused_rows(_c)}
+    assert _rk == ["ALAB"] and "STEM" in _rf and any(x.startswith("OUT_OF_CAP_BAND") for x in _rf["STEM"]), (
+        "⚑ MUST-FIRE ISA-1081: a ~$7M name (STEM-like) never ranks - refused OUT_OF_CAP_BAND, named", _rk, _rf); n += 1
+    assert any(x.startswith("SECTOR_NOT_ALLOWED_FOR_THEME") for x in _rf.get("CDPYF", [])), (
+        "⚑ MUST-FIRE ISA-1081: a REIT (CDPYF-like) tagged to a VCI theme is refused by sector, named", _rf); n += 1
+    assert any(x.startswith("DATA_STARVED") for x in _rf.get("STARV", [])) and "SECTOR_UNKNOWN" in _rf.get("NOSEC", []) and any(
+        x.startswith("OUT_OF_CAP_BAND") for x in _rf.get("BIG", [])), (
+        "MUST-FIRE ISA-1081: data-starved, sector-unknown and above-band names are refused, named", _rf); n += 1
+    assert "ALAB" not in _rf and admissibility(_c["ALAB"])["state"] == "ADMITTED", (
+        "NEGATIVE CONTROL ISA-1081: an in-band, measured, technology name is admitted and ranked", _rf); n += 1
     print("vci_prescore selftest: %d assertions, 0 failed" % n)
     return n
 
@@ -367,7 +457,7 @@ if __name__ == "__main__":
         _selftest()
         sys.exit(0)
     try:
-        main()
+        __import__("vci_stage_ledger").run_stage("vci_prescore", main)     # ISA-0830 (P10ak R22): R5.12 stage ledger
     finally:
         # ISA-0769/0770 (P10k): bind this CLI's live marks to the VCI run session and flush (no marks -> no write)
         try:

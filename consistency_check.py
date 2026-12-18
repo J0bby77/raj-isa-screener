@@ -8043,6 +8043,43 @@ def pair_framework_integrity_preflight_reaches_run_context(run_ctx=None, root=No
     return []
 
 
+# ISA-0960 (P10ak R22): WARN when the sleeve-relative cluster risk share of a holding and its whole-ISA authority share
+#   differ by more than this many pp (Nov-2026 SHADOW measured up to 3.8pp; two distinct quantities by design, ISA-0951).
+CONCENTRATION_AUTHORITY_GAP_PP = 5.0
+
+
+@empty_semantics("C-A", corpus=("concentration",), population="concentration artefact")
+def pair_concentration_vs_authority(concentration=None, root=None):
+    """ISA-0960. WARN (never ERROR: a published diagnostic, no capital consumer) when the newest concentration artefact's
+    per-holding sleeve share diverges from the whole-ISA authority share by more than CONCENTRATION_AUTHORITY_GAP_PP, or
+    when the run published no authority comparison at all."""
+    doc = concentration
+    if doc is None:
+        import month_artefacts as _MA960
+        cands = [p for p in _MA960.month_glob(root or HERE, "concentration_*.json")
+                 if re.fullmatch("concentration_[a-z]{3}_[0-9]{4}[.]json", os.path.basename(p))]
+        if not cands:
+            return _empty_valid("pair_concentration_vs_authority", "C-C", "no concentration artefact on disk")
+        p = sorted(cands, key=os.path.getmtime)[-1]
+        try:
+            doc = json.load(open(p, encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            return [warn("ISA-0960: concentration artefact unreadable (%s) - divergence UNKNOWN" % e)]
+    ac = doc.get("authority_comparison")
+    if not isinstance(ac, dict):
+        # the pre-run attaches it at 6.10s, AFTER the 9d battery, and evaluates this pair there (a failed attach is its
+        #   own warning) - so absence here is typed, never a false WARN on every run (P10ak SHADOW finding)
+        return _empty_valid("pair_concentration_vs_authority", "C-B",
+                            "no authority_comparison yet: attached at Step 6.10s after the 9d battery, checked there")
+    out = []
+    for r in ac.get("rows") or []:
+        if abs(float(r.get("divergence_pp") or 0.0)) > CONCENTRATION_AUTHORITY_GAP_PP:
+            out.append(warn("ISA-0960: %s sleeve risk share %.2f%% vs whole-ISA authority %.2f%% (%.2fpp > %.1fpp declared gap)"
+                            % (r.get("sedol"), r.get("sleeve_pct") or 0.0, r.get("authority_pct") or 0.0,
+                               r.get("divergence_pp") or 0.0, CONCENTRATION_AUTHORITY_GAP_PP)))
+    return out
+
+
 @empty_semantics("C-A", corpus=("email_data",), population="email_data artefact")
 def pair_email_absent_notice_contradicts_run_context(email_data=None, run_ctx=None, root=None):
     """ISA-0618. FAIL when a pre-filled email block says ABSENT/NOT COMPUTED for something the
@@ -8347,6 +8384,7 @@ def check_all(tagged: bool = False, since_ts=None, fire_counts=None, sync_manife
     errs += _tally("pair_red_suite_is_an_incident", pair_red_suite_is_an_incident())               # R5.7 - ISA-0627 / ISA-0625
     errs += _tally("pair_suite_runtime_budget", pair_suite_runtime_budget())                       # ISA-0896 R5 (WARN only)
     errs += _tally("pair_email_absent_notice_contradicts_run_context", pair_email_absent_notice_contradicts_run_context())  # ISA-0618
+    errs += _tally("pair_concentration_vs_authority", pair_concentration_vs_authority())                  # ISA-0960 (WARN only)
     errs += _tally("pair_framework_integrity_preflight_reaches_run_context", pair_framework_integrity_preflight_reaches_run_context())  # ISA-0596
     # ── V2.1-A, each behind its declared rollback flag (R4.13) ─────────────────────────
     try:
@@ -9629,6 +9667,16 @@ def _selftest():
     assert pair_prose_quantity_values("Schedule: no cron literal here.", {"X": "irrelevant"}), \
         "P0.5: an unmeasurable canonical schedule must be reported, never silently passed"
 
+    # ── ISA-0960 (P10ak R22): concentration vs whole-ISA authority, WARN only ──
+    _w960 = pair_concentration_vs_authority({"authority_comparison": {"rows": [
+        {"sedol": "MTDR", "sleeve_pct": -0.55, "authority_pct": 6.0, "divergence_pp": -6.55},
+        {"sedol": "MU", "sleeve_pct": 10.86, "authority_pct": 8.81, "divergence_pp": 2.05}]}})
+    assert len(_w960) == 1 and _norm(_w960[0])["severity"] == WARN and "MTDR" in _norm(_w960[0])["message"], (
+        "ISA-0960 MUST-FIRE: a divergence above the declared gap is a named WARN (never ERROR)", _w960)
+    assert pair_concentration_vs_authority({"authority_comparison": {"rows": [{"sedol": "MU", "divergence_pp": 2.05}]}}) == [], (
+        "ISA-0960 NEGATIVE CONTROL: a divergence inside the gap is silent")
+    assert pair_concentration_vs_authority({"risk_contribution": []}) == [], (
+        "ISA-0960 NEGATIVE CONTROL: an artefact not yet attached (9d runs before 6.10s) is EMPTY_VALID, never a WARN")
     # ── ISA-0618 (06-Sep-2026) ──────────────────────────────────────────────────────────
     _e0618 = {
         "s2_capital_allocation": {

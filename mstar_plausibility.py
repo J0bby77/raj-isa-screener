@@ -43,10 +43,14 @@ DECLARED = {
                        "would have been the exact defect this framework exists to stop: a "
                        "plausible number measuring something else.")},
     "inflation_pct": {
-        "value": 2.0, "as_of": "2026-08-13",
+        "value": 2.0, "as_of": "2026-10-28",
         "source": "Bank of England CPI target — forward-looking, deliberately NOT realised UK "
-                  "inflation, because the horizon is forward",
-        "verification": "DECLARED_UNVERIFIED"},
+                  "inflation, because the horizon is forward. PRIMARY SOURCE: HM Treasury, Remit for the "
+                  "Monetary Policy Committee - Budget 2026 (Chancellor to Governor, 28-Oct-2026, gov.uk "
+                  "publications/monetary-policy-remit-budget-2026): target 2% CPI 12-month, symmetric, at all times",
+        "verification": "VERIFIED",
+        "verified_on": "2026-12-16",
+        "verified_by": "ISA-0335 (P10al R23): read on gov.uk 16-Dec-2026"},
     "annual_vol_pct": {
         "value": 16.0, "as_of": "2024-12-31",
         "source": "DMS world equity index, annual standard deviation of nominal returns, "
@@ -183,9 +187,13 @@ def robustness(m_star_pct, horizon_years):
         return {"status": "REFUSED_NO_M_STAR"}
     base = copy.deepcopy(DECLARED)
     counts, pcts = {}, []
+    # ⚑ ISA-0335 (P10al R23, fix on finding): vary ONLY the still-unverified parameters; a VERIFIED one is held at its
+    #   declared value (before R23 every key was varied whatever its verification, contradicting the note below).
+    _vary = [k for k in ROBUSTNESS_GRID if base[k].get("verification") != "VERIFIED"]
+    _held = sorted(k for k in ROBUSTNESS_GRID if k not in _vary)
     try:
-        for combo in itertools.product(*ROBUSTNESS_GRID.values()):
-            for k, v in zip(ROBUSTNESS_GRID, combo):
+        for combo in itertools.product(*[ROBUSTNESS_GRID[k] for k in _vary]):
+            for k, v in zip(_vary, combo):
                 DECLARED[k] = {**base[k], "value": v}
             r = assess(m_star_pct, horizon_years, run_monte_carlo=False, with_robustness=False)
             counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
@@ -198,8 +206,8 @@ def robustness(m_star_pct, horizon_years):
             "percentile_range": [round(min(pcts), 6), round(max(pcts), 6)],
             "modal_verdict": top, "modal_share": round(counts[top] / n, 4),
             "unanimous": bool(len(counts) == 1),
-            "varied_parameters_are_unverified": sorted(
-                k for k in ROBUSTNESS_GRID if DECLARED[k].get("verification") != "VERIFIED"),
+            "varied_parameters_are_unverified": sorted(_vary),
+            "held_verified": {k: DECLARED[k].get("value") for k in _held},
             "note": ("the grid varies ONLY the parameters that are still DECLARED_UNVERIFIED. If "
                      "this is not unanimous, the verdict is partly an artefact of an unverified "
                      "assumption and must be read as such (ISA-0335).")}
@@ -301,3 +309,43 @@ def assess(m_star_pct, horizon_years, m_star_basis=MSTAR_BASIS, m_star_status="c
                 "published because refusing again would leave ISA-0310 blocked; it is tagged "
                 "provisional so the unverified input can never become invisible (R4.8)."
             ) if d["unverified_parameters"] else None}
+
+
+def _selftest(verbose: bool = True) -> int:
+    """ISA-0335 (P10al R23): the robustness grid varies ONLY the DECLARED_UNVERIFIED parameters."""
+    fails = []
+
+    def ok(name, cond, detail=""):
+        if verbose:
+            print(("  PASS " if cond else "  FAIL ") + name + (("  -- " + str(detail)[:200]) if not cond else ""))
+        if not cond:
+            fails.append(name)
+    _H = 11.5
+    rb = robustness(11.78, _H)
+    unv = sorted(k for k in ROBUSTNESS_GRID if DECLARED[k].get("verification") != "VERIFIED")
+    ok("ISA-0335 MUST-FIRE: the grid has 3^n points over exactly the unverified parameters",
+       rb["n_grid_points"] == 3 ** len(unv) and rb["varied_parameters_are_unverified"] == unv, rb)
+    ok("ISA-0335 MUST-FIRE: inflation_pct is VERIFIED (HM Treasury remit 28-Oct-2026) and HELD at 2.0, never varied",
+       DECLARED["inflation_pct"].get("verification") == "VERIFIED" and rb["held_verified"].get("inflation_pct") == 2.0, rb)
+    _sv = dict(DECLARED["inflation_pct"])
+    DECLARED["inflation_pct"] = dict(_sv, verification="DECLARED_UNVERIFIED")
+    try:
+        rb2 = robustness(11.78, _H)
+    finally:
+        DECLARED["inflation_pct"] = _sv
+    ok("ISA-0335 NEGATIVE CONTROL: the same parameter tagged DECLARED_UNVERIFIED is varied again (grid x3)",
+       rb2["n_grid_points"] == 3 * rb["n_grid_points"] and "inflation_pct" in rb2["varied_parameters_are_unverified"], rb2)
+    ok("ISA-0335 NEGATIVE CONTROL: the grid restores DECLARED exactly (no value left perturbed)",
+       DECLARED["inflation_pct"] == _sv and DECLARED["annual_vol_pct"]["value"] == 16.0
+       and DECLARED["variance_ratio"]["value"] == 0.85, DECLARED)
+    ok("ISA-0335 NEGATIVE CONTROL: a Missing M* yields no robustness claim",
+       robustness(None, _H).get("status") == "REFUSED_NO_M_STAR")
+    if verbose:
+        print("mstar_plausibility selftest: %d FAIL(s)" % len(fails))
+    return len(fails)
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    if "--selftest" in _sys.argv:
+        _sys.exit(1 if _selftest() else 0)

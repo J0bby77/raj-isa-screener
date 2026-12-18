@@ -293,9 +293,19 @@ def derive_cash_rate(cash_statement=None):
                   key=lambda r: str(r["date"]))
     interest = [r for r in rows if str(r.get("category", "")).upper() == "INTEREST"]
     if not rows or not interest:
+        # ISA-1075 (P10ai R20): name WHICH absence - the 11-Dec rehearsal said 'no INTEREST row' while the same statement
+        # bytes carry interest rows on LIVE: the reader saw no file/rows in that session, and the message hid it.
+        if not res.get("files_on_disk"):
+            _why = "NO_CASH_STATEMENT_FOUND: no Cash Statement*.xlsx is visible to this process"
+        elif not rows:
+            _why = "NO_CURRENT_TAX_YEAR_ROWS: files %s carry no row of the tax year containing %s" % (
+                res.get("files_on_disk"), res.get("as_of"))
+        else:
+            _why = "NO_INTEREST_ROW: %d current-tax-year rows, none INTEREST" % len(rows)
         return {"cash_expected_return_pct": None, "as_of": res.get("as_of"),
-                "source": ("no INTEREST row in the cash statement — the rate is UNMEASURED. "
-                           "It is NOT assumed to be zero: zero is a claim about the market."),
+                "source": ("%s — the rate is UNMEASURED. It is NOT assumed to be zero: zero is a claim about the "
+                           "market." % _why),
+                "unmeasured_reason": _why.split(":")[0],
                 "observations": 0}
     end = dt.date.fromisoformat(str(interest[-1]["date"])[:10])
     start = dt.date.fromisoformat(str(rows[0]["date"])[:10])
@@ -2317,6 +2327,15 @@ def _selftest():
     ok(abs(float(_r853["detail"]["required_now_pct"]) - float(_st853.get("required_return_reported_floor_pct")
                                                            or _st853.get("required_return_floor_pct"))) <= 0.1,
        "ISA-0853 NEGATIVE CONTROL: on the planning NAV with forward one-offs the lever's 'required now' reproduces the anchor solve")
+    # ISA-1075 (P10ai R20): the unmeasured cash rate names its cause
+    _r0 = derive_cash_rate({"rows": [], "files_on_disk": [], "as_of": "2026-12-11"})
+    ok(_r0["cash_expected_return_pct"] is None and _r0["unmeasured_reason"] == "NO_CASH_STATEMENT_FOUND",
+       "MUST-FIRE ISA-1075: no statement on disk is NO_CASH_STATEMENT_FOUND, never 'no INTEREST row'")
+    _r1 = derive_cash_rate({"rows": [{"date": "2026-11-01", "category": "CONTRIBUTION", "balance_gbp": 10}],
+                            "files_on_disk": ["Cash Statement X.xlsx"], "as_of": "2026-12-11"})
+    ok(_r1["unmeasured_reason"] == "NO_INTEREST_ROW", "NEGATIVE CONTROL ISA-1075: rows without INTEREST stay NO_INTEREST_ROW")
+    _r2 = derive_cash_rate({"rows": [], "files_on_disk": ["Cash Statement X.xlsx"], "as_of": "2026-12-11"})
+    ok(_r2["unmeasured_reason"] == "NO_CURRENT_TAX_YEAR_ROWS", "ISA-1075: a statement with no current-year rows is named")
     print(f"return_architecture SELF-TEST OK — {n} assertions")
     return n
 

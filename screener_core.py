@@ -542,6 +542,45 @@ def get_stmt_series(stmt_df, row_keys, max_periods=5):
     return results  # descending date order (most recent first)
 
 
+# ── ISA-1071 (P10ai R20, 13-Dec-2026; Raj 'Derived, typed') ─────────────────────────────────────────────────────────
+# From the 04-Dec SP500 screen the provider's income statement carries Net Income and 'Operating Revenue' but NO EPS
+# and NO average-share rows (live probe 13-Dec, yfinance 1.8.0, AAPL/CRWD/QBTS): eps_cagr and share_count_change
+# resolved on 0 of 262 (04-Dec) / 0 of 350 (11-Dec) rankable names and val_hist read no_eps_series on every name.
+# ONE home for both series. Reported rows are used first and win; only when the income statement has NO such row:
+#   EPS    = Net Income to common (income statement) / period-end Ordinary Shares Number (balance sheet), same fiscal
+#            year (EPS_DERIVED_NI_OVER_ORDINARY_SHARES) - a period-end share count, not the weighted average;
+#   shares = balance-sheet Ordinary Shares Number at period end (ORDINARY_SHARES_PERIOD_END).
+# The basis is stamped on the row; UNAVAILABLE is typed, never a zero.
+EPS_ROWS = ["Diluted EPS", "Diluted EPS From Continuing Operations", "Basic EPS", "Basic EPS From Continuing Operations"]
+AVG_SHARE_ROWS = ["Diluted Average Shares", "Weighted Average Shares Diluted", "Diluted Weighted Average Shares",
+                  "Basic Average Shares", "Weighted Average Shares Basic", "Basic Weighted Average Shares"]
+NI_COMMON_ROWS = ["Net Income Common Stockholders", "Diluted NI Availto Com Stockholders", "Net Income"]
+ORDINARY_SHARE_ROWS = ["Ordinary Shares Number", "Share Issued"]
+EPS_BASIS_REPORTED, EPS_BASIS_DERIVED, SERIES_UNAVAILABLE = "REPORTED", "EPS_DERIVED_NI_OVER_ORDINARY_SHARES", "UNAVAILABLE"
+SHARES_BASIS_REPORTED, SHARES_BASIS_PERIOD_END = "REPORTED_AVERAGE", "ORDINARY_SHARES_PERIOD_END"
+
+
+OVERLAY_PENDING_NOTE = "Overlays: not run at scoring - see the overlay columns."   # ISA-1073 (completed by the overlay stage)
+
+
+def eps_share_series(income_stmt, balance_sheet, max_eps=5, max_shares=5, share_rows=None):
+    """-> (eps_series, shares_series, eps_basis, shares_basis); series as get_stmt_series (year, value), newest first."""
+    eps = get_stmt_series(income_stmt, EPS_ROWS, max_eps)
+    shares = get_stmt_series(income_stmt, share_rows or AVG_SHARE_ROWS, max_shares)
+    eps_basis = EPS_BASIS_REPORTED if eps else SERIES_UNAVAILABLE
+    shares_basis = SHARES_BASIS_REPORTED if shares else SERIES_UNAVAILABLE
+    ord_sh = dict(get_stmt_series(balance_sheet, ORDINARY_SHARE_ROWS, max(max_eps, max_shares)))
+    if not shares and ord_sh:
+        shares = sorted(ord_sh.items(), key=lambda kv: -kv[0])[:max_shares]
+        shares_basis = SHARES_BASIS_PERIOD_END
+    if not eps and ord_sh:
+        ni = get_stmt_series(income_stmt, NI_COMMON_ROWS, max_eps)
+        der = [(y, v / ord_sh[y]) for y, v in ni if ord_sh.get(y) and ord_sh[y] > 0]
+        if der:
+            eps, eps_basis = der, EPS_BASIS_DERIVED
+    return eps, shares, eps_basis, shares_basis
+
+
 def pence_divisor(info):
     """Return 100 if stock is priced in GBp (pence), else 1."""
     currency = (info.get("currency") or "").strip()
@@ -648,6 +687,35 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Accept": "application/json, text/plain, */*",
 }
+
+DIVIDEND_YIELD_MAX_PCT = 25.0
+
+
+def dividend_yield_capture(info) -> dict:
+    """ISA-1069 B: {dividend_yield_pct, dividend_yield_status}. Percent units; typed absence/refusal. Pure."""
+    info = info or {}
+    dy = safe_float(info.get("dividendYield"))
+    if dy is None:
+        return {"dividend_yield_pct": None, "dividend_yield_status": "NOT_PROVIDED"}
+    if not (0.0 <= dy <= DIVIDEND_YIELD_MAX_PCT):
+        return {"dividend_yield_pct": None, "dividend_yield_status": "UNIT_REFUSED_OUT_OF_RANGE(%s)" % dy}
+    rate, px = safe_float(info.get("dividendRate")), safe_float(info.get("currentPrice") or info.get("regularMarketPrice"))
+    if rate is not None and px:
+        alt = rate / ((px / 100.0) if str(info.get("currency") or "") == "GBp" else px) * 100.0
+        if dy > 0 and abs(alt - dy) > max(1.5, 0.5 * dy):
+            return {"dividend_yield_pct": None, "dividend_yield_status": "UNIT_REFUSED_RATE_MISMATCH(%.2f vs %.2f)" % (dy, alt)}
+    return {"dividend_yield_pct": round(dy, 2), "dividend_yield_status": "PROVIDER_PERCENT"}
+
+
+def scoring_venue_fields(info) -> dict:
+    """ISA-0987: the Growth scored row's venue, captured AT SCORING (same shape as ISA-0588's VCI record). Pure."""
+    info = info or {}
+    code = (str(info.get("exchange") or "").strip().upper()) or None
+    if code in ("N/A", "NONE", "UNKNOWN"):
+        code = None
+    return {"scoring_venue_exchange": code,
+            "scoring_venue_status": "CAPTURED_AT_SCORING" if code else "UNKNOWN_NOT_CAPTURED"}
+
 
 def _assert_count(rows, index_key, source_label, allow_retry=True):
     """Assert row count is within bounds. Returns (rows, warning_str)."""
@@ -1110,13 +1178,45 @@ def fetch_stoxx600(cache_path=None, deadline=None):
         return pd.DataFrame(columns=["ticker", "index"]), "CONSTITUENT_SOURCE_FAILURE:STOXX600"
 
 
+# ISA-1076 (P10aj R21): the iShares CH site relaunch (Dec-2026) serves HTML at the old .ajax CSV URL and the new
+#   latest-holdings.csv link answers HTTP 400 to scripted requests. SPI therefore has TWO sources: iShares CHSPI (primary,
+#   refused by type when it returns HTML) and the SIX Swiss Exchange published equity-issuer list (implemented fallback).
+#   The fallback is a PROXY of SPI membership, never presented as the index file: SPI = equities PRIMARY-listed on SIX
+#   (ex depository receipts) before the index's free-float / liquidity screen, which the published list does not carry.
+#   Measured 14-Dec-2026: 214 rows; 197 of the 201 SPI names screened on 14-Nov are in it (98%).
+SPI_SIX_ISSUERS_URL = "https://www.six-group.com/sheldon/equity_issuers/v1/equity_issuers.csv"
+SPI_PROXY_EXCLUDED_SEGMENTS = ("Standard for Depository Receipts",)
+SPI_PROXY_WARNING = ("SPI_SOURCE_PROXY:SIX_EQUITY_ISSUERS (primary SIX listings ex depository receipts; "
+                     "the SPI free-float/liquidity screen is not applied)")
+
+
+def spi_rows_from_six_issuers(text):
+    """ISA-1076: parse the SIX published equity-issuer CSV (';'-separated) into SPI proxy rows. Pure."""
+    import csv as _csv
+    from io import StringIO as _SIO
+    rows = []
+    for r in _csv.DictReader(_SIO(text), delimiter=";"):
+        r = {str(k).strip().lstrip("﻿"): (str(v).strip() if v is not None else "") for k, v in r.items() if k}
+        sym = r.get("Symbol") or ""
+        if not sym or not re.match(r"^[A-Za-z]", sym):
+            continue
+        if str(r.get("Primary listing", "")).upper() != "TRUE":
+            continue
+        if r.get("Listing Segment") in SPI_PROXY_EXCLUDED_SEGMENTS:
+            continue
+        rows.append({"ticker": sym + ".SW", "company": r.get("Company") or sym, "index": "SPI", "isin": r.get("ISIN") or None})
+    return pd.DataFrame(rows, columns=["ticker", "company", "index", "isin"])
+
+
 def fetch_spi():
-    """Fetch Swiss Performance Index. Primary: CHSPI iShares CSV."""
+    """Fetch Swiss Performance Index. Primary: CHSPI iShares CSV. Fallback (ISA-1076): SIX equity-issuer list (proxy)."""
     log.info("Fetching SPI constituents...")
     try:
         url = "https://www.ishares.com/ch/individual/en/products/264107/ishares-spi-ch-fund/1495092304805.ajax?fileType=csv&fileName=CHSPI_holdings&dataType=fund"
         r = requests.get(url, headers=HEADERS, timeout=45)
         r.raise_for_status()
+        if "html" in str(r.headers.get("Content-Type", "")).lower() or r.content[:200].lstrip().lower().startswith(b"<!doctype html"):
+            raise ValueError("CHSPI CSV: the endpoint returned HTML, not CSV (iShares CH site relaunch - ISA-1076)")
         from io import StringIO
         lines = r.content.decode("utf-8", errors="replace").splitlines()
         header_idx = next((i for i, l in enumerate(lines) if "Ticker" in l or "ticker" in l.lower()), None)
@@ -1143,7 +1243,17 @@ def fetch_spi():
         rows_df, warn = _assert_count(df[cols], "SPI", "CHSPI_ISHARES_CSV")
         return rows_df.reset_index(drop=True), warn
     except Exception as e:
-        log.error(f"SPI constituent fetch failed: {e}")
+        log.warning(f"SPI iShares CHSPI source failed: {e} - trying the SIX equity-issuer list (ISA-1076)")
+    try:
+        r = requests.get(SPI_SIX_ISSUERS_URL, headers=HEADERS, timeout=45)
+        r.raise_for_status()
+        df = spi_rows_from_six_issuers(r.content.decode("latin-1"))
+        if df.empty:
+            raise ValueError("SIX equity-issuer list: no primary-listed rows")
+        rows_df, warn = _assert_count(df[["ticker", "company", "index"]], "SPI", "SIX_EQUITY_ISSUERS_PROXY")
+        return rows_df.reset_index(drop=True), (warn + "; " + SPI_PROXY_WARNING) if warn else SPI_PROXY_WARNING
+    except Exception as e:
+        log.error(f"SPI constituent fetch failed (iShares and SIX): {e}")
         return pd.DataFrame(columns=["ticker", "index"]), "CONSTITUENT_SOURCE_FAILURE:SPI"
 
 
@@ -2613,9 +2723,9 @@ def score_part_a(ticker_sym, info, income_stmt, cashflow, balance_sheet,
     out["score_recent_rev"]  = _score2(recent_rev_growth, 0.12, 0.03)
 
     # ── EPS CAGR ─────────────────────────────────────────────────────────────
-    eps_series = get_stmt_series(income_stmt,
-        ["Diluted EPS", "Diluted EPS From Continuing Operations",
-         "Basic EPS", "Basic EPS From Continuing Operations"], 5)
+    eps_series, shares_series, _eps_basis, _shares_basis = eps_share_series(income_stmt, balance_sheet, 5, 4)   # ISA-1071
+    out["eps_series_basis"] = _eps_basis
+    out["shares_series_basis"] = _shares_basis
 
     eps_cagr = None
     eps_cagr_math_unreliable = False
@@ -2636,9 +2746,6 @@ def score_part_a(ticker_sym, info, income_stmt, cashflow, balance_sheet,
         out["score_eps_cagr"] = _score2(eps_cagr, 0.15, 0.05)
 
     # ── Share count change ────────────────────────────────────────────────────
-    shares_series = get_stmt_series(income_stmt,
-        ["Diluted Average Shares", "Weighted Average Shares Diluted", "Diluted Weighted Average Shares",
-         "Basic Average Shares", "Weighted Average Shares Basic", "Basic Weighted Average Shares"], 4)
     share_chg_ann = None
     if len(shares_series) >= 3:
         s_end   = shares_series[0][1]
@@ -3193,6 +3300,12 @@ def score_part_b(ticker_sym, info, income_stmt, cashflow, balance_sheet,
     # the .info dict, leaving next_earnings blank for every stock.)
     out["next_earnings"] = info.get("next_earnings", "") or "Unknown"
     out["currency"] = info.get("currency", "")
+    # ISA-1069 B (P10aj R21): the provider dividend yield, PERCENT (yfinance >= 0.2.5x `dividendYield`; measured 14-Dec:
+    #   VZ 5.9, GSK.L 3.45, NESN.SW 3.55). `trailingAnnualDividendYield` is NOT used (pence-scaled on .L lines: GSK.L
+    #   0.00035). Unit guard against dividendRate / price; a breach is typed, never used. Not scored (Part A/B unchanged).
+    out.update(dividend_yield_capture(info))
+    # ISA-0987 (P10aj R21): the venue of the SCORED listing, captured at scoring (ISA-0588 shape, one constructor)
+    out.update(scoring_venue_fields(info))
 
     # ── Partial Part B score (10 base + up to 2 conditional) ─────────────
     # score_roic + score_nd_ebitda + score_int_cov (from Part A) added in _score_ticker
@@ -3422,18 +3535,17 @@ def compute_val_hist(ticker_sym, info, scoring_data, income_stmt, cashflow):
     except Exception:
         price_index_naive = price_history.index
 
-    eps_series = get_stmt_series(income_stmt,
-        ["Diluted EPS", "Diluted EPS From Continuing Operations",
-         "Basic EPS", "Basic EPS From Continuing Operations"], 5)
+    eps_series, shares_series, _vh_eps_basis, _vh_sh_basis = eps_share_series(
+        income_stmt, (scoring_data or {}).get("balance_sheet"), 5, 5,
+        share_rows=["Diluted Average Shares", "Weighted Average Shares Diluted",
+                    "Basic Average Shares", "Weighted Average Shares Basic"])               # ISA-1071
+    out["val_hist_eps_basis"] = _vh_eps_basis
     out["val_hist_eps_periods"] = len(eps_series)
     if not eps_series:
         out["val_hist_status"] = "no_eps_series"
         out["val_hist_basis"] = "statements_missing_eps"
 
     fcf_series, _ = compute_fcf_series(cashflow)
-    shares_series  = get_stmt_series(income_stmt,
-        ["Diluted Average Shares", "Weighted Average Shares Diluted",
-         "Basic Average Shares", "Weighted Average Shares Basic"], 5)
 
     annual_eps = dict(eps_series); annual_fcf = dict(fcf_series); annual_shares = dict(shares_series)
     hist_pe = {}; hist_pfcf = {}
@@ -3562,7 +3674,8 @@ def run_overlays(ticker_sym, info, income_stmt, cashflow, balance_sheet,
     unresolved = [n for n, k in [
         ("est_rev", "est_rev_status"), ("wacc", "wacc_status"),
         ("val_hist", "val_hist_status"), ("trailing_pe", "trailing_pe_status"),
-    ] if out.get(k) in ("unresolved", "beta_unresolved", "insufficient_history", "insufficient_analysts")]
+    ] if out.get(k) in ("unresolved", "beta_unresolved", "insufficient_history", "insufficient_analysts")
+         or (n == "val_hist" and out.get(k) not in (None, "computed"))]    # ISA-1072: no_eps_series etc. are unresolved
     out["overlay_status"]      = "partial" if unresolved else "complete"
     # "none", never "". An empty string survives the DataFrame -> CSV -> DataFrame round trip as
     # NaN, which is indistinguishable from the row where no overlay ever ran — the precise
@@ -3670,6 +3783,11 @@ def apply_overlays_inline(row, ticker, info, income_stmt, cashflow, balance_shee
         row["overlays_unresolved"] = "est_rev,wacc,val_hist,trailing_pe"
         row["overlay_population_basis"] = mode
         log.warning(f"Overlay failed {ticker}: {e}")
+    # ISA-1073: the scoring-time commentary said 'overlays not available' on every row; state what the overlays did.
+    _qc = row.get("qualitative_commentary")
+    if isinstance(_qc, str) and _qc.endswith(OVERLAY_PENDING_NOTE):
+        row["qualitative_commentary"] = _qc[:-len(OVERLAY_PENDING_NOTE)] + "Overlays %s (unresolved: %s)." % (
+            row.get("overlay_status") or "not recorded", row.get("overlays_unresolved") or "not recorded")
     # The overlay can revise est_rev_direction_raw now that recommendations_summary is in hand.
     merge_est_rev_direction(row)
     row["overlay_population_basis"] = mode
@@ -3762,6 +3880,7 @@ FIELD_MAP = [
     "business_summary", "business_summary_source",
     "part_a_score", "part_b_score", "total_score", "part_a_status", "part_b_status",
     "rev_cagr", "recent_rev_growth", "eps_cagr", "share_count_change",
+    "eps_series_basis", "shares_series_basis", "val_hist_eps_basis",      # ISA-1071 (P10ai R20)
     "fcf_positive_years", "fcf_cagr", "fcf_margin", "gross_margin",
     "gross_margin_label", "sector_bucket",    # sector classification used for segmented scoring
     "operating_margin", "op_margin_trend", "roic", "net_debt_ebitda",
@@ -3781,6 +3900,8 @@ FIELD_MAP = [
     "eps_growth_trailing_q", "fwd_eps_growth_legacy",
     "stress_nd_ebitda", "stress_int_cov", "current_price", "target_price_mean",
     "analyst_rating", "num_analysts", "next_earnings", "currency",
+    "scoring_venue_exchange", "scoring_venue_status",          # ISA-0987 (P10aj R21)
+    "dividend_yield_pct", "dividend_yield_status",             # ISA-1069 B (P10aj R21)
     "score_b_fwd_pe", "score_b_ev_ebitda", "score_b_price_fcf", "score_b_fcf_yield",
     "score_b_earn_yield", "score_b_52wk", "score_b_div_payout", "score_b_fwd_eps",
     "score_b_target_upside", "score_b_stress",
@@ -3829,6 +3950,7 @@ FIELD_MAP = [
     "src_deploy_raw", "src_deploy_w", "src_qual_raw", "src_qual_w", "src_analyst_raw", "src_analyst_w",
     "implied_upside_fv", "display_target_gap", "fv_basis", "fv_conf", "source_input_missing",
     "expected_return_12_24m", "er_growth", "er_rerate", "er_yield", "er_confidence", "er_basis",
+    "er_a2_terminal", "er_cross_term_pp", "er_a2_basis",     # ISA-1069 B (P10aj R21): the T1 A2 quantity
     "er_sharecount_sensitivity_pp",   # ISA-0745: the removed buyback term, kept as a sensitivity
     # ISA-0721/0722 (23-Sep-2026): the typed E[r] state and the case identity fields.
     "er_state", "er_horizon_months", "er_quantity_basis", "er_method_id",
@@ -4752,7 +4874,7 @@ def _score_ticker(ticker, info, inc, cf, bal, inc_q, constituents_df):
         scored["qualitative_commentary"] = (
             f"Scores {pa_s}/28 Part A and {pb_s}/22 Part B (total {tot}/50). "
             f"{sector_str}. Key metrics: {metrics_str}. "
-            f"Part B status: {status_str}. Overlays not available — verify valuation and estimate trends before acting."
+            f"Part B status: {status_str}. " + OVERLAY_PENDING_NOTE
         )
 
 
@@ -5190,6 +5312,27 @@ def _selftest_stoxx_resume():
 def _selftest():
     """ISA-0720 (23-Sep-2026) — the forward-growth observation contract, on the COCO shapes."""
     _selftest_stoxx_resume()
+    # ISA-1069 B / ISA-0987 (P10aj R21)
+    assert dividend_yield_capture({"dividendYield": 3.45, "dividendRate": 0.68, "currentPrice": 1948.5, "currency": "GBp"}) == {
+        "dividend_yield_pct": 3.45, "dividend_yield_status": "PROVIDER_PERCENT"}, "MUST-FIRE ISA-1069 B: GBp line, percent units"
+    assert dividend_yield_capture({"dividendYield": 0.059, "dividendRate": 2.83, "currentPrice": 48.4})["dividend_yield_pct"] is None, (
+        "NEGATIVE ISA-1069 B: a fraction-scaled yield contradicting rate/price is refused, never used")
+    assert dividend_yield_capture({})["dividend_yield_status"] == "NOT_PROVIDED", "NEGATIVE: absent is typed, never 0"
+    assert scoring_venue_fields({"exchange": "NMS"})["scoring_venue_status"] == "CAPTURED_AT_SCORING"
+    assert scoring_venue_fields({})["scoring_venue_exchange"] is None, "NEGATIVE ISA-0987: absent venue typed UNKNOWN"
+    _six = ("Company;ISIN;Symbol;Valor Number;Country;Traded Currency;Trading platform;Class of Share;Nominal Value;Listing Segment;"
+            "Accounting Rules;Next General Meeting;Annual closing date;Auditors;Sustainability report opting in;"
+            "International recognized standard;Primary listing;Opting Clause\n"
+            "Nestle SA;CH0038863350;NESN;3886335;CH;CHF;XSWX;Registered Share;0.1;International Reporting Standard;;;;;;;TRUE;\n"
+            "3M Company;US88579Y1010;MMM;1405105;US;CHF;XSWX;Registered Share;0.01;International Reporting Standard;;;;;;;FALSE;\n"
+            "Some DR;XX0000000001;SDR;1;10;USD;XSWX;Registered Share;0;Standard for Depository Receipts;;;;;;;TRUE;\n"
+            "ams-OSRAM AG;AT0000A18XM4;AMS;1;AT;CHF;XSWX;Bearer Share;1;International Reporting Standard;;;;;;;TRUE;\n")
+    _sp = spi_rows_from_six_issuers(_six)
+    assert list(_sp["ticker"]) == ["NESN.SW", "AMS.SW"] and set(_sp["index"]) == {"SPI"}, (
+        "MUST-FIRE ISA-1076: SIX primary listings (incl. foreign issuers primary-listed on SIX) become SPI proxy rows", list(_sp["ticker"]))
+    assert "MMM.SW" not in list(_sp["ticker"]) and "SDR.SW" not in list(_sp["ticker"]), (
+        "NEGATIVE CONTROL ISA-1076: secondary listings and depository receipts are never SPI rows")
+    assert spi_rows_from_six_issuers("Company;Symbol\n").empty, "NEGATIVE CONTROL ISA-1076: an empty list is empty, never guessed"
     ge = pd.DataFrame({"stockTrend": [0.10, 0.20, 0.30, 0.1527],
                        "indexTrend": [-0.4548] * 4}, index=["0q", "+1q", "0y", "+1y"])
     o = forward_growth_observation(ge)
@@ -5234,7 +5377,29 @@ def _selftest():
     for _t, _g in (("TRIG.L", "F250-SPI"), ("SMG.SW", "F250-SPI"), ("ATCO-A.ST", "STOXX600"), ("AAPL", "SP500"),
                    ("BRK.B", "STOXX600"), ("BRK.B", None), ("RDS.AB", "SP500")):
         assert yf_symbol(_t, _g) == _t, ("NEGATIVE CONTROL: %s in %s must be unchanged" % (_t, _g))
-    print("screener_core selftest OK (ISA-0720 forward-growth observation; ISA-1031 blend reader; ISA-0711 yf_symbol)")
+    # ISA-1071 (P10ai R20): the Dec-2026 provider shape (no EPS / average-share rows) -> typed derived series
+    _yrs = [pd.Timestamp("2025-12-31"), pd.Timestamp("2024-12-31"), pd.Timestamp("2023-12-31"), pd.Timestamp("2022-12-31")]
+    _inc = pd.DataFrame([[120.0, 100.0, 80.0, 60.0], [1000.0, 900.0, 800.0, 700.0]],
+                        index=["Net Income Common Stockholders", "Operating Revenue"], columns=_yrs)
+    _bal = pd.DataFrame([[10.0, 10.0, 10.5, 11.0]], index=["Ordinary Shares Number"], columns=_yrs)
+    _e, _s, _eb, _sb = eps_share_series(_inc, _bal)
+    assert _eb == EPS_BASIS_DERIVED and _e[0] == (2025, 12.0) and _e[-1] == (2022, 60.0 / 11.0), (
+        "MUST-FIRE ISA-1071: with no EPS row, EPS = NI to common / period-end ordinary shares, typed", _e, _eb)
+    assert _sb == SHARES_BASIS_PERIOD_END and _s[0] == (2025, 10.0), ("MUST-FIRE ISA-1071: period-end shares, typed", _s, _sb)
+    _inc2 = pd.concat([_inc, pd.DataFrame([[5.0, 4.0, 3.0, 2.0], [24.0, 25.0, 26.0, 27.0]],
+                                          index=["Diluted EPS", "Diluted Average Shares"], columns=_yrs)])
+    _e2, _s2, _eb2, _sb2 = eps_share_series(_inc2, _bal)
+    assert _eb2 == EPS_BASIS_REPORTED and _e2[0] == (2025, 5.0) and _sb2 == SHARES_BASIS_REPORTED and _s2[0] == (2025, 24.0), (
+        "NEGATIVE CONTROL ISA-1071: reported EPS / average shares always win over the derived series", _e2, _s2)
+    _e3, _s3, _eb3, _sb3 = eps_share_series(_inc, None)
+    assert _e3 == [] and _eb3 == SERIES_UNAVAILABLE and _sb3 == SERIES_UNAVAILABLE, (
+        "NEGATIVE CONTROL ISA-1071: no balance sheet -> UNAVAILABLE (typed, never zero or guessed)", _e3, _eb3)
+    _pa = score_part_a("T", {}, _inc, pd.DataFrame(), _bal, None)
+    assert _pa.get("eps_series_basis") == EPS_BASIS_DERIVED and _pa.get("eps_cagr") is not None and _pa.get("eps_cagr") > 0.25         and _pa.get("share_count_change") is not None and _pa.get("share_count_change") < 0, (
+        "MUST-FIRE ISA-1071: Part A scores EPS CAGR and share-count change on the Dec-2026 statement shape",
+        {k: _pa.get(k) for k in ("eps_series_basis", "eps_cagr", "share_count_change", "shares_series_basis")})
+    print("screener_core selftest OK (ISA-0720 forward-growth observation; ISA-1031 blend reader; ISA-0711 yf_symbol; "
+          "ISA-1071 typed EPS/share series)")
     return 0
 
 if __name__ == "__main__":

@@ -1176,6 +1176,31 @@ def check_capital_authority_states(root: Optional[str] = None) -> bool:
         shutil.rmtree(t, ignore_errors=True)
 
 
+KR10_SELF_REFERENCE_PREFIX = "R18.5/KR10: UNTRUSTED_LIVE_STATE against Trusted Build "
+
+
+def split_kr10_self_reference(err_records):
+    """ISA-0629 (P10al R23): split certify's consistency ERRORs into (expected_self_reference, remaining).
+
+    The Candidate under certification differs from the LIVE Trusted Build BY CONSTRUCTION, so pair_live_is_trusted
+    always raises UNTRUSTED_LIVE_STATE inside it. Until R23 every certification waived that self-reference against an
+    open owner (ISA-0629) with a NEW finding id per surface combination. The identity question it asks is answered at
+    promotion - promotion_plan signs exactly the changed set, apply_promotion refuses LIVE drift, post_promotion_verify
+    must read TRUSTED - so here it is RECORDED as expected (visible in the gate) and not waived. Only the exact
+    UNTRUSTED_LIVE_STATE form is split off; NO_RECEIPT / DISABLED / ENVIRONMENT_UNKNOWN and every other ERROR remain.
+    Rollback: isa_policy.V2_FLAGS['certify_kr10_self_reference_expected'] = False -> nothing is split off."""
+    try:
+        import isa_policy as _ip
+        _on = (getattr(_ip, "V2_FLAGS", {}) or {}).get("certify_kr10_self_reference_expected", True)
+    except Exception:                                                   # noqa: BLE001
+        _on = True
+    exp, rem = [], []
+    for e in err_records or []:
+        msg = str((e or {}).get("message") or "")
+        (exp if (_on and msg.startswith(KR10_SELF_REFERENCE_PREFIX)) else rem).append(e)
+    return exp, rem
+
+
 def certify(root: str = HERE, *, build_id: str, items: List[str],
             changed_modules: List[str], spec: Optional[dict] = None,
             run_surfaces: Optional[dict] = None,
@@ -1236,11 +1261,18 @@ def certify(root: str = HERE, *, build_id: str, items: List[str],
         import consistency_check as cc
         recs = cc.check_all(tagged=True)
         errs = [r for r in recs if r.get("severity") == getattr(cc, "ERROR", "ERROR")]
+        _kr10_exp, errs = split_kr10_self_reference(errs)                 # ISA-0629 (P10al R23)
         gates.append(_gate("consistency_pairs", GREEN if not errs else RED,
-                           "%d ERROR-severity mismatch(es)" % len(errs),
+                           "%d ERROR-severity mismatch(es)%s" % (len(errs), (
+                               "; %d expected Candidate self-reference(s) recorded (R18.5/KR10, answered at promotion)"
+                               % len(_kr10_exp)) if _kr10_exp else ""),
                            errors=[e["message"][:200] for e in errs[:12]],
                            findings=[{"id": text_finding_id("CP", e["message"]), "text": e["message"][:300]}
                                      for e in errs],
+                           expected_self_reference=[{"id": text_finding_id("CP", e["message"]),
+                                                     "text": e["message"][:300],
+                                                     "answered_by": "promotion_plan + apply_promotion drift + post_promotion_verify"}
+                                                    for e in _kr10_exp],
                            n_errors=len(errs), n_records=len(recs)))
     except Exception as exc:                                            # noqa: BLE001
         gates.append(_gate("consistency_pairs", ENV_UNKNOWN,
@@ -1716,6 +1748,19 @@ def _selftest(verbose: bool = True) -> int:
                   + (("  -- " + str(detail)[:240]) if not cond else ""))
         if not cond:
             fails.append(name)
+
+    # ── ISA-0629 (P10al R23): the Candidate's own KR10 self-reference is recorded as expected, never waived ──
+    _k = KR10_SELF_REFERENCE_PREFIX + "TB-X - source (1 file(s): a.py). A capital-decision run is blocked until reconciled."
+    _e1, _r1 = split_kr10_self_reference([{"severity": "ERROR", "message": _k},
+                                          {"severity": "ERROR", "message": "ISA-0618: Section C notice differs"}])
+    ok("ISA-0629 MUST-FIRE: the Candidate's UNTRUSTED_LIVE_STATE self-reference is split off as EXPECTED",
+       [e["message"] for e in _e1] == [_k], _e1)
+    ok("ISA-0629 NEGATIVE CONTROL: every other ERROR stays (the gate is still RED on it)",
+       [e["message"] for e in _r1] == ["ISA-0618: Section C notice differs"], _r1)
+    _e2, _r2 = split_kr10_self_reference([{"severity": "ERROR", "message": "R18.5/KR10: no Trusted Build receipt exists"}])
+    ok("ISA-0629 NEGATIVE CONTROL: a NO_RECEIPT KR10 is NOT a self-reference - it stays an ERROR", not _e2 and len(_r2) == 1)
+    _e3, _r3 = split_kr10_self_reference([{"severity": "ERROR", "message": "x " + _k}])
+    ok("ISA-0629 NEGATIVE CONTROL: only the exact prefix is split (an embedded mention stays an ERROR)", not _e3 and len(_r3) == 1)
 
     # ── R18.5: no receipt, a drifted receipt, and a matching one ────────────────────
     tmp = tempfile.mkdtemp()

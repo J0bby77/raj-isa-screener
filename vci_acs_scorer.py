@@ -164,6 +164,42 @@ def _scoring_venue(d, sym):
                 "source": "vci_acs_scorer (constructor unavailable)", "captured_on": None}
 
 
+# ── ISA-1079 (P10ai R20, 13-Dec-2026) ───────────────────────────────────────────────────────────────────────────
+# The Dec-2026 Yahoo income statement has 'Operating Revenue' and no 'Total Revenue' row (live probe 13-Dec, yfinance
+# 1.8.0), so rev / q_rev were EMPTY for every name: Part A (A1/A2/A3/A5/A6/A13) and the Stage-0 QMS collapsed silently
+# (QBTS 16/22 -> 7/20; ~$7M STEM ranked #1). The labels are screener_core's alias list (mirrored here - importing
+# screener_core would pull the growth scorer into the VCI CLI; the selftest pins the two lists equal). Shares fall
+# back to the balance-sheet period-end Ordinary Shares Number, typed in d['shares_basis'].
+REVENUE_LABELS = ("Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue")
+SHARE_LABELS = ("Diluted Average Shares", "Diluted Shares Issued", "DilutedAverageShares")
+PERIOD_END_SHARE_LABELS = ("Ordinary Shares Number", "Share Issued")
+FIELD_COVERAGE_MIN_NAMES = 4
+FIELD_COVERAGE_MIN_FRACTION = 0.5
+
+
+def _stmt_cell(df, labels, col):
+    """The first label present in df with a value in column col -> (value, label); (None, None) when none resolves."""
+    for lb in labels:
+        if df is not None and lb in df.index:
+            v = safe(df.loc[lb, col])
+            if v is not None:
+                return v, lb
+    return None, None
+
+
+def field_coverage_refusal(measured_flags, min_names=FIELD_COVERAGE_MIN_NAMES, min_fraction=FIELD_COVERAGE_MIN_FRACTION):
+    """measured_flags: one bool per name (True = revenue resolved; None = not known, excluded). -> None when the field
+    resolves on enough names, else the refusal text. A provider field loss refuses the run; it never ranks silently."""
+    known = [bool(f) for f in measured_flags if f is not None]
+    if len(known) < min_names:
+        return None
+    k = sum(known)
+    if k / float(len(known)) < min_fraction:
+        return ("VCI_FIELD_COVERAGE_REFUSED: revenue resolved on %d of %d names (< %d%%) - provider field loss? "
+                "Part A / QMS would rank on holed data (ISA-1079)" % (k, len(known), int(min_fraction * 100)))
+    return None
+
+
 def pull_data(sym):
     """Pull all yfinance data needed for Part A scoring. Returns dict."""
     t = yf.Ticker(sym)
@@ -209,7 +245,9 @@ def pull_data(sym):
         d['shares'] = {}
         for col in inc.columns[:4]:
             yr = str(col.year) if hasattr(col, 'year') else str(col)[:4]
-            d['rev'][yr] = safe(inc.loc['Total Revenue', col] if 'Total Revenue' in inc.index else None)
+            d['rev'][yr], _rl = _stmt_cell(inc, REVENUE_LABELS, col)        # ISA-1079
+            if _rl:
+                d['rev_label'] = _rl
             d['gp'][yr] = safe(inc.loc['Gross Profit', col] if 'Gross Profit' in inc.index else None)
             for rk in ['Research And Development', 'ResearchAndDevelopment', 'Research Development']:
                 if rk in inc.index:
@@ -218,12 +256,10 @@ def pull_data(sym):
             else:
                 d['rnd'][yr] = None
             d['opinc'][yr] = safe(inc.loc['Operating Income', col] if 'Operating Income' in inc.index else None)
-            for sk in ['Diluted Average Shares', 'Diluted Shares Issued', 'DilutedAverageShares']:
-                if sk in inc.index:
-                    d['shares'][yr] = safe(inc.loc[sk, col])
-                    break
-            else:
-                d['shares'][yr] = None
+            d['shares'][yr], _sl = _stmt_cell(inc, SHARE_LABELS, col)
+            if _sl:
+                d['shares_basis'] = 'REPORTED_AVERAGE'
+
     except Exception as e:
         d['rev'] = {}; d['gp'] = {}; d['rnd'] = {}
         d['opinc'] = {}; d['shares'] = {}
@@ -245,6 +281,14 @@ def pull_data(sym):
     # Balance sheet
     try:
         bs = t.balance_sheet
+        # ISA-1079: no average-share row -> the balance-sheet period-end count, same fiscal year, typed
+        if not any(v is not None for v in (d.get('shares') or {}).values()) and bs is not None:
+            for _c in bs.columns[:4]:
+                _y = str(_c.year) if hasattr(_c, 'year') else str(_c)[:4]
+                _v, _ = _stmt_cell(bs, PERIOD_END_SHARE_LABELS, _c)
+                if _v is not None:
+                    d.setdefault('shares', {})[_y] = _v
+                    d['shares_basis'] = 'ORDINARY_SHARES_PERIOD_END'
         d['cash'] = {}
         d['debt'] = {}
         d['assets'] = {}
@@ -280,7 +324,7 @@ def pull_data(sym):
         q_inc = t.quarterly_income_stmt
         q_rev = []
         for col in q_inc.columns[:8]:
-            val = safe(q_inc.loc['Total Revenue', col] if 'Total Revenue' in q_inc.index else None)
+            val, _ = _stmt_cell(q_inc, REVENUE_LABELS, col)                 # ISA-1079
             q_rev.append(val)
         d['q_rev'] = q_rev   # [most_recent, q-1, q-2, ..., q-7]
     except Exception:
@@ -1284,6 +1328,7 @@ def main():
         print(f'A9 strategic tickers: {a9_strategic}')
 
     all_results = []
+    _rev_cov = []                                                       # ISA-1079 revenue coverage
 
     for sym in args.tickers:
         sym_up = sym.upper()
@@ -1307,6 +1352,7 @@ def main():
         totals = compute_totals(scores)
         override_check = check_pre_inflection_override(scores, d)
         print_scorecard(sym, d, scores, totals, override_check)
+        _rev_cov.append(None if d.get('error') else any(v is not None for v in (d.get('rev') or {}).values()))
 
         if args.json_out:
             _res = build_json_output(sym, d, scores, totals, override_check)
@@ -1330,6 +1376,11 @@ def main():
         print(f'  SUMMARY — {len(args.tickers)} CANDIDATES')
         print(f'  {"Ticker":<10} {"Score":>8}  {"Threshold":>14}  ACS4  Manual pending')
         print(f'  {"─" * 9} {"─" * 8}  {"─" * 14}  {"─" * 4}  {"─" * 14}')
+
+    _refuse = field_coverage_refusal(_rev_cov)                         # ISA-1079
+    if _refuse:
+        print('\n  ✖ ' + _refuse)
+        sys.exit(4)
 
     if args.json_out:
         import os
@@ -1412,6 +1463,28 @@ def _selftest():
     a1 = score_a1({'rev': {'2023': 5e6, '2025': 20e6}, 'listing_date': '2026-02-14'})
     assert not a1.na and a1.score == 2, 'flow metrics keep comparable pre-listing periods (BuildSpec §9)'; n += 1
     assert check_financial_admissibility_states(), 'CAP must-fire (ISA-0770)'; n += 1
+    # ISA-1079 (P10ai R20)
+    import pandas as _pd
+    _cols = [_pd.Timestamp('2025-12-31'), _pd.Timestamp('2024-12-31')]
+    _inc = _pd.DataFrame([[10.0, 8.0]], index=['Operating Revenue'], columns=_cols)
+    assert _stmt_cell(_inc, REVENUE_LABELS, _cols[0]) == (10.0, 'Operating Revenue'), \
+        'MUST-FIRE ISA-1079: an Operating-Revenue-only statement resolves revenue'; n += 1
+    _inc2 = _pd.DataFrame([[12.0, 9.0], [10.0, 8.0]], index=['Total Revenue', 'Operating Revenue'], columns=_cols)
+    assert _stmt_cell(_inc2, REVENUE_LABELS, _cols[0]) == (12.0, 'Total Revenue'), \
+        'NEGATIVE CONTROL ISA-1079: Total Revenue still wins when present'; n += 1
+    assert _stmt_cell(_pd.DataFrame(index=['Gross Profit']), REVENUE_LABELS, _cols[0]) == (None, None), \
+        'NEGATIVE CONTROL ISA-1079: no revenue label -> None (never a zero)'; n += 1
+    assert field_coverage_refusal([False] * 8 + [True]) and 'VCI_FIELD_COVERAGE_REFUSED' in field_coverage_refusal([False] * 8 + [True]), \
+        'MUST-FIRE ISA-1079: revenue on 1 of 9 names refuses the run'; n += 1
+    assert field_coverage_refusal([True] * 5 + [False] * 4) is None and field_coverage_refusal([False, False]) is None \
+        and field_coverage_refusal([None] * 9) is None, 'NEGATIVE CONTROL ISA-1079: a majority / a small batch / unknowns never refuse'; n += 1
+    import os
+    _sc_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'screener_core.py'), encoding='utf-8').read()
+    assert '["Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue"]' in _sc_src \
+        and list(REVENUE_LABELS) == ["Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue"], \
+        'PIN ISA-1079: the VCI revenue labels equal screener_core\'s alias list (one list, R4.4)'; n += 1
+    _b1 = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vci_batch1_pull.py'), encoding='utf-8').read()
+    assert "inc.loc['Total Revenue'" not in _b1 and 'REVENUE_LABELS' in _b1, 'PIN ISA-1079: vci_batch1_pull reads the same labels'; n += 1
     print('vci_acs_scorer selftest: %d assertions, 0 failed' % n)
     return n
 
@@ -1422,7 +1495,7 @@ if __name__ == '__main__':
         _selftest()
         _sys.exit(0)
     try:
-        main()
+        __import__("vci_stage_ledger").run_stage("vci_acs_scorer", main)   # ISA-0830 (P10ak R22): R5.12 stage ledger
     finally:
         # ISA-0769/0770 (P10k): bind this CLI's live marks to the VCI run session and flush (no marks -> no write)
         try:

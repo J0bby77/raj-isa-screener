@@ -394,6 +394,44 @@ def build(portfolio, universe=None, run_date=None, out_path=None, append_history
     return out
 
 
+def attach_authority(doc: dict, wbr: dict) -> dict:
+    """ISA-0960 (P10ak R22): attach to each risk_contribution row the whole-ISA AUTHORITY share of that holding (the run's
+    whole_book_risk record, risk_shares; funds keyed FUND_<id>) and the divergence in pp. Two DISTINCT quantities
+    (ISA-0951): pct_of_portfolio_risk is the share of the MEASURED SLEEVE's variance; the authority share is of the whole
+    risky book. Nothing is recomputed here; a holding the authority does not carry is typed UNMATCHED. Mutates and
+    returns doc['authority_comparison']."""
+    shares = (wbr or {}).get("risk_shares") if isinstance(wbr, dict) else None
+    if not isinstance(shares, dict) or not shares:
+        ac = {"state": "AUTHORITY_UNAVAILABLE", "why": "no whole_book_risk risk_shares for this run", "rows": []}
+        doc["authority_comparison"] = ac
+        return ac
+    rows, n_un = [], 0
+    for r in doc.get("risk_contribution") or []:
+        k = r.get("sedol")
+        a = shares.get(k)
+        if a is None:
+            a = shares.get("FUND_%s" % k)
+        if a is None:
+            r["authority_pct_of_isa_risk"] = None
+            r["authority_divergence_pp"] = None
+            r["authority_state"] = "UNMATCHED"
+            n_un += 1
+            continue
+        r["authority_pct_of_isa_risk"] = round(float(a) * 100, 2)
+        r["authority_divergence_pp"] = round(float(r.get("pct_of_portfolio_risk") or 0.0) - float(a) * 100, 2)
+        r["authority_state"] = "MATCHED"
+        rows.append({"sedol": k, "sleeve_pct": r.get("pct_of_portfolio_risk"), "authority_pct": r["authority_pct_of_isa_risk"],
+                     "divergence_pp": r["authority_divergence_pp"]})
+    mx = max((abs(x["divergence_pp"]) for x in rows), default=None)
+    ac = {"state": "MEASURED" if rows else "NO_MATCH", "n_matched": len(rows), "n_unmatched": n_un,
+          "max_abs_divergence_pp": mx, "authority": "whole_book_risk.measure risk_shares (as_of %s)" % (wbr or {}).get("as_of"),
+          "label": ("pct_of_portfolio_risk = share of the measured sleeve's variance (diagnostic); authority_pct_of_isa_risk = "
+                    "the whole-ISA Euler risk share - the authority (ISA-0951/0960)"),
+          "rows": sorted(rows, key=lambda x: -abs(x["divergence_pp"]))}
+    doc["authority_comparison"] = ac
+    return ac
+
+
 def _append_history(res, run_date):
     """⚑ POINT-IN-TIME. The whole purpose is to set a limit against observed data after a couple
     of runs, so a row stamped with today's figures under a past run_date would corrupt exactly
@@ -447,6 +485,17 @@ def _selftest():
        "F" not in cut2 and ex2 and "point-in-time cut" in ex2[0]["reason"], ex2)
     ok("common window of nothing is empty (never an invented window)", common_window({}) == [])
     ok("common window is the intersection", common_window({"a": {(1, 1): 0, (1, 2): 0}, "b": {(1, 2): 0, (1, 3): 0}}) == [(1, 2)])
+    # ISA-0960 (P10ak R22): the authority share is attached, matched by id or FUND_<id>, divergence in pp; unmatched typed
+    _d960 = {"risk_contribution": [{"sedol": "MU", "pct_of_portfolio_risk": 10.86}, {"sedol": "VUAG", "pct_of_portfolio_risk": 20.0},
+                                   {"sedol": "ZZZ", "pct_of_portfolio_risk": 1.0}]}
+    _a960 = attach_authority(_d960, {"as_of": "2026-12-05", "risk_shares": {"MU": 0.0881, "FUND_VUAG": 0.25}})
+    ok("MUST-FIRE ISA-0960: per-holding authority share + divergence attached (FUND_ prefix matched), max named",
+       _a960["state"] == "MEASURED" and _a960["n_matched"] == 2 and _a960["max_abs_divergence_pp"] == 5.0
+       and _d960["risk_contribution"][0]["authority_divergence_pp"] == 2.05, _a960)
+    ok("ISA-0960: a holding the authority does not carry is typed UNMATCHED, never zero",
+       _d960["risk_contribution"][2]["authority_state"] == "UNMATCHED" and _d960["risk_contribution"][2]["authority_pct_of_isa_risk"] is None)
+    ok("NEGATIVE CONTROL ISA-0960: no authority record -> AUTHORITY_UNAVAILABLE, nothing invented",
+       attach_authority({"risk_contribution": []}, None)["state"] == "AUTHORITY_UNAVAILABLE")
     print("concentration_clusters selftest: %d FAIL(s)" % len(fails))
     return len(fails)
 

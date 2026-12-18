@@ -3219,20 +3219,29 @@ def _ln_a2_monitor(v):
     v = v or {}
     if v.get("state") != "OK":
         return [("A2 false-negative monitor (ISA-0744): %s - %s" % (v.get("state") or "UNKNOWN", v.get("why") or ""), "warn")]
-    fn = v.get("additive_fail_er12_pass") or []
+    # ISA-1069 B (P10aj R21): the evidence is on the TERMINAL-CONSISTENT A2 quantity T1 compares; the additive pair is the
+    #   labelled diagnostic. A pre-R21 monitor (no a2_* keys) renders its additive evidence, labelled as such.
+    _a2k = "a2_fail_er12_pass" in v
+    fn = (v.get("a2_fail_er12_pass") if _a2k else v.get("additive_fail_er12_pass")) or []
+    _vm = (v.get("a2_valid_mechanical_excluded") if _a2k else v.get("valid_mechanical_excluded")) or []
     sn = v.get("screen_near_misses") or {}
-    txt = ("A2 false-negative monitor (ISA-0744): of %s horizon-value cases (%s jointly quantified), %d excluded by the "
+    txt = ("A2 false-negative monitor (ISA-0744/1069): of %s horizon-value cases (%s jointly quantified), %d excluded by the "
            "additive A2 floor (%.1f%%) pass ER12 - %s; VALID_MECHANICAL among them: %d (%s). Screen near-misses this "
            "cycle (within %.0fpp below the floor): %s, %s with a horizon-value case, %s UNMEASURED (%s); coverage %s "
            "(capture-only near-miss cases %s, budget %s, declared budget residual %s, unmeasured beyond it %s)."
            % (v.get("n_hv_cases"), v.get("n_jointly_quantified"), len(fn), float(v.get("floor_pct") or 0),
-              ", ".join("%s %s vs ER12 %s (%s)" % (x.get("ticker"), x.get("additive_er_pct"), x.get("er12_pct"),
-                                                  x.get("state")) for x in fn) or "none",
-              v.get("n_valid_mechanical_excluded") or 0, _ln_names(v.get("valid_mechanical_excluded")),
+              ", ".join("%s %s vs ER12 %s (%s)" % (x.get("ticker"), x.get("a2_er_pct", x.get("additive_er_pct")),
+                                                  x.get("er12_pct"), x.get("state")) for x in fn) or "none",
+              len(_vm), _ln_names(_vm),
               float(v.get("near_miss_band_pp") or 0), sn.get("n", "NOT_MEASURED"), sn.get("n_with_hv_case", "-"),
               sn.get("n_unmeasured", "-"), _ln_names(sn.get("unmeasured"), 8), sn.get("coverage", "NOT_MEASURED"),
               v.get("n_a2_near_miss_cases", 0), sn.get("fetch_budget", "-"), sn.get("budget_residual", "-"),
               sn.get("unmeasured_beyond_budget", "-")))   # ISA-1068 (P10ah R18)
+    if _a2k:
+        txt = txt.replace("excluded by the additive A2 floor", "excluded by the terminal-consistent A2 floor", 1)
+        txt += (" Additive diagnostic: %s additive-fail/ER12-pass (%s). Near-misses whose fresh measures now pass both "
+                "(screen-cadence latency): %s (%s)." % (v.get("n_additive_fail_er12_pass", 0), v.get("additive_verdict", "-"),
+                                                        v.get("n_near_miss_pass_both", 0), _ln_names(v.get("near_miss_pass_both"))))
     return [(txt, "warn" if v.get("verdict") == "VALID_MECHANICAL_EXCLUDED" else "info")]
 
 
@@ -4466,6 +4475,12 @@ def _selftest():
                           "verdict": "VALID_MECHANICAL_EXCLUDED", "screen_near_misses": {"n": 3, "n_with_hv_case": 1,
                                                                                         "n_unmeasured": 2, "unmeasured": ["X", "Y"]}})
     assert _a2[0][1] == "warn" and "BBB" in _a2[0][0] and "2 UNMEASURED" in _a2[0][0], "MUST-FIRE ISA-0744 A2 monitor line"
+    _a2b = _ln_a2_monitor({"state": "OK", "floor_pct": 15.7, "a2_fail_er12_pass": [{"ticker": "VZ", "a2_er_pct": 15.1,
+                           "er12_pct": 21.3, "state": "VALID_MECHANICAL"}], "a2_valid_mechanical_excluded": ["VZ"],
+                           "n_additive_fail_er12_pass": 3, "additive_verdict": "VALID_MECHANICAL_EXCLUDED",
+                           "near_miss_pass_both": ["WTW"], "n_near_miss_pass_both": 1, "verdict": "VALID_MECHANICAL_EXCLUDED"})
+    assert _a2b[0][1] == "warn" and "terminal-consistent" in _a2b[0][0] and "VZ 15.1 vs ER12 21.3" in _a2b[0][0] \
+        and "WTW" in _a2b[0][0] and "Additive diagnostic: 3" in _a2b[0][0], ("MUST-FIRE ISA-1069 B: the s5 line reads the A2 evidence", _a2b)
     assert _ln_a2_monitor({"state": "OK", "verdict": "NO_VALID_EXCLUSION"})[0][1] == "info", \
         "NEGATIVE CONTROL ISA-0744: no VALID exclusion -> info"
     assert _ln_a2_isolation({"state": "LEAK", "leaked": ["NMA"]})[0][1] == "warn" and "NMA" in \

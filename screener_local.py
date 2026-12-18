@@ -183,6 +183,16 @@ def technical_failure_counts(excluded, techfail, retry_q):
             "retry_deferred": len(deferred), "retry_recovered": sum(1 for t in deferred if t not in tsf)}
 
 
+def index_failure_fatal(core, group, const, warnings) -> bool:
+    """ISA-1077 (P10aj R21): a constituent failure is FATAL (fallback route) only when nothing was retrieved or the group
+    declares ONE index; in a multi-index group a failing index is carried as a warning while another index returned rows."""
+    if not const:
+        return True
+    if not (warnings and "CONSTITUENT_SOURCE_FAILURE" in str(warnings)):
+        return False
+    return len((getattr(core, "GROUP_INDICES", {}) or {}).get(group) or []) <= 1
+
+
 def main():
     # ISA-0755/0483: the route is stamped on the run ledger and read by the completion receipt.
     os.environ.setdefault("ISA_SCREEN_ROUTE", "local_primary")
@@ -253,8 +263,15 @@ def main():
 
     if state is None:
         if a.constituents:
-            const = clean_rows(json.load(open(a.constituents, encoding="utf-8")))
-            warnings = ["constituents_provided_external"]
+            _cj = json.load(open(a.constituents, encoding="utf-8"))
+            # ISA-1077 (P10aj R21): a constituents file written by --dump-constituents carries the fetch warnings
+            #   ({"rows": [...], "warnings": [...]}); they travel into RUN_QA instead of being replaced.
+            if isinstance(_cj, dict):
+                const = clean_rows(_cj.get("rows") or [])
+                warnings = [str(w) for w in (_cj.get("warnings") or [])] + ["constituents_provided_external"]
+            else:
+                const = clean_rows(_cj)
+                warnings = ["constituents_provided_external"]
         elif a.tickers:
             const = [{"ticker": t, "company": t, "sector": "", "industry": "",
                       "index": group} for t in a.tickers]
@@ -277,10 +294,16 @@ def main():
                       f"- call again with the same arguments (resumes from {_kw879.get('stoxx_cache_path')})")
                 return
             const = clean_rows(cdf.to_dict("records"))
-            if (not const) or (warnings and "CONSTITUENT_SOURCE_FAILURE" in str(warnings)):
+            _fatal = index_failure_fatal(core, group, const, warnings)
+            if _fatal:
                 print(f"FALLBACK_TO_COMPOSIO: constituent fetch failed/empty for {group} ({warnings})"); sys.exit(3)
+            if warnings and "CONSTITUENT_SOURCE_FAILURE" in str(warnings):
+                # ISA-1077: one index of a multi-index group failed and another returned rows - continue with what was
+                #   retrieved (run context step 3); the failure is CARRIED into RUN_QA and the completion receipt reads
+                #   the missing index (screen_completion index_coverage -> DEGRADED), never a silent half universe.
+                print(f"CONSTITUENTS_INDEX_MISSING group={group} rows={len(const)} warnings={warnings}")
         if a.dump_constituents:
-            json.dump(const, open(a.dump_constituents, "w", encoding="utf-8"), default=str)
+            json.dump({"rows": const, "warnings": warnings}, open(a.dump_constituents, "w", encoding="utf-8"), default=str)
             print(f"CONSTITUENTS_DUMPED group={group} n={len(const)} -> {a.dump_constituents}"); return
         tickers = [r["ticker"] for r in const]
         bs = a.batch_size
@@ -610,6 +633,40 @@ def _stamp_contract_errors(src: str) -> list:
     return errs
 
 
+def _flush_screen_ledger() -> dict:
+    """ISA-1082 (P10ai R20): bind this screen process's execution marks to the open screen LAUNCH receipt and flush the
+    execution ledger. The receipts are read HERE (framework_integrity never imports task_authority). Never raises; one
+    EXECUTION_LEDGER line on stderr (stdout is parsed by the SKILL)."""
+    try:
+        import framework_integrity as _fi_sc
+        _here = os.path.dirname(os.path.abspath(__file__))
+        try:
+            # ISA-0498: task_authority would pull ~85 modules into this FALLBACK entrypoint's import closure. The receipt
+            # segments are read through their store's one reader (durable_store.read_records, already in the closure) at
+            # task_authority.SEGMENT_DIR_REL (pinned equal by the selftest); absent/unreadable -> UNBOUND, typed.
+            import durable_store as _ds_sc
+            _rc = _ds_sc.read_records(os.path.join(_here, *SCREEN_RECEIPT_SEGMENT_DIR))
+        except Exception as exc:                                        # noqa: BLE001 - UNBOUND, named, never raised
+            _rc = None
+            sys.stderr.write("EXECUTION_LEDGER receipts unreadable - %s: %s\n" % (type(exc).__name__, exc))
+        r = _fi_sc.flush_screen_process(ledger_file=_fi_sc.ledger_path(), receipts=_rc)
+        sys.stderr.write("EXECUTION_LEDGER %s %s - %s\n" % (r.get("state"), r.get("binding") or "", r.get("why") or ""))
+        return r
+    except Exception as exc:                                            # noqa: BLE001
+        sys.stderr.write("EXECUTION_LEDGER FLUSH_FAILED - %s: %s\n" % (type(exc).__name__, exc))
+        return {"state": "FLUSH_FAILED"}
+
+
+SCREEN_RECEIPT_SEGMENT_DIR = ("Dashboard", "state", "task_invocations.d")   # = task_authority.SEGMENT_DIR_REL (pinned)
+
+
+def _flush_contract_errors(src):
+    """ISA-1082: every screener_local process ends through _flush_screen_ledger (a producer whose process never flushes can
+    never read EXECUTED - the ISA-1067 class)."""
+    return [] if ("try:\n        main()\n    finally:\n        _flush_screen_ledger()" in src) else [
+        "screener_local __main__ does not flush the execution ledger (ISA-1082)"]
+
+
 def _selftest(verbose: bool = True) -> int:
     fails = []
 
@@ -638,8 +695,30 @@ def _selftest(verbose: bool = True) -> int:
     ck("ISA-0991 MUST-FIRE: phase-1 source failures are counted (not only phase-3)", _c["technical_source_failures"] == 1)
     ck("ISA-0991: deferred names de-duplicated; recovered = deferred minus still-failed",
        _c["retry_deferred"] == 2 and _c["retry_recovered"] == 1 and _c["phase3_techfail"] == 1)
+    ck("ISA-1082 MUST-FIRE: the screener process flushes the execution ledger in a finally around main()",
+       not _flush_contract_errors(src))
+    ck("ISA-1082 / ISA-0498: task_authority is never statically imported by this fallback entrypoint",
+       ("import task_" + "authority") not in src and ("import_module(\"task_" + "authority") not in src
+       and 'os.path.join(STATE_REL, "task_invocations.d")' in open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                            "task_authority.py"), encoding="utf-8").read()
+       and 'STATE_REL = os.path.join("Dashboard", "state")' in open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                              "task_authority.py"), encoding="utf-8").read())
+    ck("ISA-1082 NEGATIVE CONTROL: removing the flush fails the contract",
+       bool(_flush_contract_errors(src.replace("    finally:\n        _flush_screen_ledger()", "    finally:\n        pass"))))
     ck("ISA-0991 wiring: the score stage defers through split_retry and plans the retry batch",
        "split_retry(batch, info_map, _is_retry)" in src and "RETRY_PLANNED" in src and "retry_planned" in src)
+    # ISA-1077 (P10aj R21): a failing index of a multi-index group is carried, never fatal while another index returned rows
+    class _K:
+        GROUP_INDICES = {"F250-SPI": ["FTSE250", "SPI"], "NASDAQ": ["NASDAQ"]}
+    _r1 = [{"ticker": "AAA.L"}]
+    ck("ISA-1077 MUST-FIRE: one failing index of a multi-index group is carried, not fatal",
+       index_failure_fatal(_K, "F250-SPI", _r1, ["CONSTITUENT_SOURCE_FAILURE:SPI"]) is False)
+    ck("ISA-1077 NEGATIVE CONTROL: a single-index group failure stays fatal (fallback route)",
+       index_failure_fatal(_K, "NASDAQ", _r1, ["CONSTITUENT_SOURCE_FAILURE:NASDAQ"]) is True)
+    ck("ISA-1077 NEGATIVE CONTROL: nothing retrieved is fatal", index_failure_fatal(_K, "F250-SPI", [], []) is True)
+    _slsrc = open(os.path.abspath(__file__), encoding="utf-8").read()
+    ck("ISA-1077 WIRING: the dumped constituents file carries the fetch warnings and the external route reads them",
+       'json.dump({"rows": const, "warnings": warnings}' in _slsrc and '_cj.get("warnings")' in _slsrc)
     if verbose:
         print("screener_local selftest: %d failure(s)" % len(fails))
     return 1 if fails else 0
@@ -648,4 +727,7 @@ def _selftest(verbose: bool = True) -> int:
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         sys.exit(_selftest())
-    main()
+    try:
+        main()
+    finally:
+        _flush_screen_ledger()

@@ -318,6 +318,14 @@ def _semantic_breaches(item: dict) -> list:
 
     if rtype == "RATIONALE" and not item.get("rationale"):
         errs.append("RATIONALE record requires a rationale block (R12.3)")
+    # ISA-0824 (P10ak R22): a stated setter NAMES who set it AND where that is attested - a bare 'Raj' was accepted
+    #   here and the 07-Dec forms refresh wrote it back over the 03-Nov recovery. Refused at the writer, the one home (an
+    #   UNSTATED setter, None, stays a typed unknown here - the ledger seeds it so; the R7.5 suite asserts it).
+    _rat824 = item.get("rationale")
+    if (isinstance(_rat824, dict) and _rat824.get("evidence_basis") not in (None, "NO_RECORDED_RATIONALE")
+            and _rat824.get("who_set_it") is not None and len(str(_rat824.get("who_set_it")).strip()) <= 20):
+        errs.append("rationale.who_set_it %r must name the setter AND the attesting source (R7.5, ISA-0824)"
+                    % (_rat824.get("who_set_it"),))
 
     if state == "DEFERRED" and (not item.get("deferred_until") or not item.get("deferred_reason")):
         errs.append("DEFERRED requires deferred_until AND deferred_reason (K13)")
@@ -1542,6 +1550,12 @@ def selftest(verbose: bool = True) -> int:
     except ValueError as _e768:
         _r768 = "ISA-0768" in str(_e768)
     ok(_r768, "ISA-0768 MUST-FIRE: deferred_until '27-Sep' is refused at the writer, naming ISA-0768")
+    # ISA-0824 MUST-FIRE / NEGATIVE CONTROL: a bare who_set_it is refused; a named, attested one is not
+    _b824 = {"rationale": {"constant": "X", "evidence_basis": "DECLARED", "who_set_it": "Raj"}}
+    _g824 = {"rationale": {"constant": "X", "evidence_basis": "DECLARED",
+                           "who_set_it": "Raj (declared 16-Sep-2026; attested in isa_rationale_declarations.json)"}}
+    ok(any("ISA-0824" in e for e in _semantic_breaches(_b824)), "ISA-0824 MUST-FIRE: a bare who_set_it 'Raj' is refused")
+    ok(not any("ISA-0824" in e for e in _semantic_breaches(_g824)), "ISA-0824 NEGATIVE CONTROL: a named, attested setter passes")
     bq = intake("Needs Raj", record_type="DECISION", criticality="HIGH",
                 intake_trigger="raj_request", detected_by="RAJ", learning=lrn, **CS, is_fix=False,
                 state="BLOCKED_ON_RAJ", blocked_question="B1 floor: 9% or 12%?")

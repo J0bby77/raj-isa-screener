@@ -22,6 +22,34 @@ import yfinance as yf
 UK_SUFFIXES = ('.L', '.l')
 
 
+# ISA-1079 (P10ai R20): screener_core's revenue alias list (pinned equal by vci_acs_scorer's selftest)
+REVENUE_LABELS = ("Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue")
+
+
+def rev_of(inc, col):
+    """ISA-1079: the first revenue label with a value in column col; None when none resolves (never zero)."""
+    for _lb in REVENUE_LABELS:
+        if inc is not None and _lb in inc.index:
+            v = safe(inc.loc[_lb, col])
+            if v is not None:
+                return v
+    return None
+
+
+def _selftest():
+    """ISA-1079 (P10ai R20) - offline."""
+    import pandas as _pd
+    c = _pd.Timestamp("2025-12-31")
+    assert rev_of(_pd.DataFrame([[10.0]], index=["Operating Revenue"], columns=[c]), c) == 10.0, \
+        "MUST-FIRE ISA-1079: an Operating-Revenue-only statement resolves revenue"
+    assert rev_of(_pd.DataFrame([[12.0], [10.0]], index=["Total Revenue", "Operating Revenue"], columns=[c]), c) == 12.0, \
+        "NEGATIVE CONTROL ISA-1079: Total Revenue wins when present"
+    assert rev_of(_pd.DataFrame([[3.0]], index=["Gross Profit"], columns=[c]), c) is None, \
+        "NEGATIVE CONTROL ISA-1079: no revenue label -> None"
+    print("vci_batch1_pull selftest: 0 failures (ISA-1079)")
+    return 0
+
+
 def is_uk(sym):
     return any(sym.endswith(s) for s in UK_SUFFIXES)
 
@@ -154,7 +182,7 @@ def pull(sym):
         rev, gp, rnd, opinc, ni, shares = {}, {}, {}, {}, {}, {}
         for col in inc.columns[:4]:
             yr = str(col.year) if hasattr(col, 'year') else str(col)[:4]
-            rev[yr] = safe(inc.loc['Total Revenue', col] if 'Total Revenue' in inc.index else None)
+            rev[yr] = rev_of(inc, col)                                                             # ISA-1079
             gp[yr] = safe(inc.loc['Gross Profit', col] if 'Gross Profit' in inc.index else None)
             for rk in ['Research And Development', 'ResearchAndDevelopment', 'Research Development']:
                 if rk in inc.index:
@@ -250,6 +278,8 @@ def pull(sym):
 
 
 if __name__ == '__main__':
+    if '--selftest' in sys.argv:
+        sys.exit(_selftest())
     tickers = sys.argv[1:]
     if not tickers:
         print('Usage: python vci_batch1_pull.py TICKER1 TICKER2 ...')

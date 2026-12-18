@@ -702,4 +702,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(__import__("vci_stage_ledger").run_stage("vci_run_capture", main))   # ISA-0830 (P10ak R22): R5.12 stage ledger

@@ -600,6 +600,8 @@ def carry_er_stamp(e, erd):
     (D-24) and the typed state + method identity (B09-R09), then RECOMPUTE the capital-signal conflict
     against the entry's current FV (B09-R10, EV-0266) - never carried from an older stamp."""
     e["expected_return_12_24m"] = erd.get("expected_return_12_24m")
+    e["er_a2_terminal"] = erd.get("er_a2_terminal")          # ISA-1069 B (P10aj R21)
+    e["er_cross_term_pp"] = erd.get("er_cross_term_pp")
     e["er_confidence"] = erd.get("er_confidence")
     e["er_basis"] = erd.get("er_basis")
     e["er_growth"] = erd.get("er_growth")

@@ -165,10 +165,42 @@ def _load_sleeve(nav_dir: Path, universe: dict, held_only=True, portfolio=None):
     if held_only and portfolio:
         held = {f["ticker"] for f in portfolio.get("funds", [])}
     rows, unmatched = {}, []
+    import fund_performance as _fp945
+    # ⚑ ISA-0945 (P10ak R22): the production route reads THE door (price basis, local series, splice applied there);
+    #   an explicit fixture nav_dir keeps the file seam below (selftests). The door never fetches here (nav_cached).
+    _door945 = nav_dir is None or os.path.abspath(str(nav_dir)) == os.path.abspath(_fp945.CACHE_DIR)
     for sedol, u in (universe.get("funds", universe)).items():
         if str(sedol).startswith("_"):
             continue
         if held is not None and sedol not in held:
+            continue
+        if _door945:
+            if not _fp945.nav_cached(u):
+                unmatched.append(sedol)
+                continue
+            try:
+                _dd945, _spl = _fp945.nav_series_for(sedol, u, with_state=True)
+            except Exception:                                           # noqa: BLE001 - counted, never silent (R4.9)
+                _dd945 = None
+            if not _dd945:
+                unmatched.append(sedol)
+                continue
+            _by = {}
+            for _d, _v in _dd945:
+                _by[_d.isoformat()[:7]] = _v
+            _ser = [(k, _by[k]) for k in sorted(_by)]
+            s = _stats(_ser)
+            if s is None:
+                unmatched.append(sedol)
+                continue
+            s["_monthly"] = list(_ser)
+            if (_spl or {}).get("state") not in (None, "NOT_DECLARED"):
+                s["history_splice"] = {k: _spl.get(k) for k in ("state", "join", "predecessor_isin", "from", "why")}
+            s["sedol"] = sedol
+            s["name"] = u.get("name")
+            s["bucket"] = u.get("bucket")
+            s["source"] = "fund_performance.nav_series_for (door, ISA-0945)"
+            rows[sedol] = s
             continue
         cands = [u.get("yf_symbol"), u.get("isin")]
         path = None
@@ -629,6 +661,12 @@ def c1_reference_deviation(sedol, *, material, vectors, vec_state, mandate_index
 
 
 T4_C3_REQUIRES_CALIBRATED_BAND = True    # ISA-0921 (Raj Q1-B) R4.13 rollback: False -> C3 reads T4 as before
+# ⚑ ISA-0921 / ISA-1084 (P10am R24, Raj 16-Dec-2026 'Refresher + pin C3'): C3 is FLAG-ONLY whatever T4's band reads, until
+#   Raj re-enables it HERE. Measured 16-Dec: T4 reads 8.07% BREACH_HIGH on the Aug-2026 comparators and 7.98% OK on refreshed
+#   ones - a 0.09pp knife-edge (one semi-annual event ~0.6pp) that would otherwise re-order new fund money on a data refresh.
+#   The breach is ONE fund (Ranmore 8 of 13 events; ex-Ranmore 3.70%): band recalibration REFUSED_FOR_POWER. The verdict is
+#   still carried and rendered on every row. R4.13 rollback: False -> band-gated exactly as Q1-B.
+T4_C3_PINNED_FLAG_ONLY = True
 
 
 def rank_inputs(universe, *, saa=None, pc=None, t4=None, exposure_path=None) -> dict:
@@ -695,12 +733,15 @@ def rank_inputs(universe, *, saa=None, pc=None, t4=None, exposure_path=None) -> 
     t4_by = {r["sedol"]: r for r in ((t4 or {}).get("funds") or [])}
     # ⚑ ISA-0921 (P7, Raj Q1-B 21-Nov-2026): a trigger outside its own declared fire-rate band is UNCALIBRATED
     #   (R15.2 / ISA-0165) and must not order capital. While T4's band is not OK, C3 is FLAG-ONLY: the verdict is
-    #   carried on every row and rendered, but contributes 0 to the ordering. It reinstates itself the run the band
-    #   reads OK. T4_DROP is never touched. A firing fund's drift is still charged in its FRS (mandate_drift).
+    #   carried on every row and rendered, but contributes 0 to the ordering. Since 16-Dec-2026 (R24) it does NOT reinstate
+    #   itself when the band reads OK: T4_C3_PINNED_FLAG_ONLY keeps it flag-only until Raj re-enables it. T4_DROP is never
+    #   touched. A firing fund's drift is still charged in its FRS (mandate_drift).
     _t4_band = ((t4 or {}).get("fire_rate_band") or {}).get("state")
-    _c3_restricted = bool(T4_C3_REQUIRES_CALIBRATED_BAND and t4_by and _t4_band != "OK")
+    _c3_pinned = bool(T4_C3_PINNED_FLAG_ONLY and t4_by)
+    _c3_restricted = bool(t4_by and (_c3_pinned or (T4_C3_REQUIRES_CALIBRATED_BAND and _t4_band != "OK")))
     crit_state.setdefault("c3", {
-        "state": ("RESTRICTED_T4_BAND_" + str(_t4_band) if _c3_restricted else ("MEASURED" if t4_by else "UNAVAILABLE")),
+        "state": (("RESTRICTED_PINNED_T4_BAND_" if _c3_pinned else "RESTRICTED_T4_BAND_") + str(_t4_band)
+                  if _c3_restricted else ("MEASURED" if t4_by else "UNAVAILABLE")),
         "t4_fire_rate_band": (t4 or {}).get("fire_rate_band"),
         "firing": (t4 or {}).get("firing"), "watch": (t4 or {}).get("watch"),
         "refused": (t4 or {}).get("refused"), "owner": "fund_rotation_analysis.py (ISA-0165)"})
@@ -759,8 +800,11 @@ def rank_inputs(universe, *, saa=None, pc=None, t4=None, exposure_path=None) -> 
             c3["style_diagnostic"] = tr.get("style_diagnostic")       # ISA-0921 Q2-C: evidence, decides nothing
         if _c3_restricted and c3.get("c3"):
             c3 = dict(c3, c3=0, t4_state=c3.get("state"), state="RESTRICTED",
-                      basis=("T4 %s is SHOWN but does not order capital: T4's fire rate is %s outside its declared band "
-                             "(ISA-0921, Raj Q1-B 21-Nov-2026). %s" % (c3.get("state"), _t4_band, c3.get("basis") or "")))
+                      basis=(("T4 %s is SHOWN but does not order capital: C3 is pinned flag-only until Raj re-enables it "
+                              "(ISA-0921/ISA-1084, Raj 16-Dec-2026); T4's band reads %s. %s"
+                              % (c3.get("state"), _t4_band, c3.get("basis") or "")) if _c3_pinned else
+                             ("T4 %s is SHOWN but does not order capital: T4's fire rate is %s outside its declared band "
+                              "(ISA-0921, Raj Q1-B 21-Nov-2026). %s" % (c3.get("state"), _t4_band, c3.get("basis") or ""))))
 
         ocf = u.get("ocf")
         c4 = ({"c4": float(ocf), "state": "MEASURED", "basis": "fund_universe.ocf"} if ocf is not None
@@ -1013,7 +1057,15 @@ def _incoming_overlap(fund_ticker: str, incoming, vectors: dict, countries: dict
 
 def _fund_levels(sedol: str, universe: dict, nav_dir=None) -> dict:
     u = ((universe or {}).get("funds", universe) or {}).get(sedol) or {}
-    nav_dir = Path(nav_dir or HERE / "nav_cache")
+    import fund_performance as _fp945
+    if nav_dir is None:                                                 # ⚑ ISA-0945: the door on the production route
+        if not u or not _fp945.nav_cached(u):
+            return {}
+        try:
+            return {d.isoformat()[:10]: float(v) for d, v in (_fp945.nav_series_for(sedol, u) or [])}
+        except Exception:                                               # noqa: BLE001
+            return {}
+    nav_dir = Path(nav_dir)
     for c in (u.get("yf_symbol"), u.get("isin"), sedol, "%s.L" % sedol):
         if not c:
             continue
@@ -1300,7 +1352,7 @@ def drawdown_fund_overflow(portfolio, tw, amount_gbp, universe=None, nav_dir=Non
                 "basis": "no capacity beyond VUAG's headroom was requested"}
     try:
         universe = universe or json.load(open(HERE / "fund_universe.json", encoding="utf-8"))
-        nav = Path(nav_dir or HERE / "nav_cache")
+        nav = Path(nav_dir) if nav_dir else None                       # ISA-0945: None = the NAV door
         policy = {"bucket_totals": tw["bucket_totals"], "thresholds": tw["thresholds"], "funds": tw["funds"],
                   "max_single_fund_pct": tw["thresholds"]["max_single_fund_pct"], "stock_sleeve": tw.get("stock_sleeve"),
                   "scaling_freeze": tw.get("scaling_freeze"), "_source": "target_weights.json"}
@@ -3636,7 +3688,7 @@ def build(amount_gbp=None, new_subscription_gbp=0.0, portfolio_path=None, univer
     portfolio = _load_portfolio(portfolio_path)
     universe = json.load(open(universe_path or HERE / "fund_universe.json"))
     tw = json.load(open(weights_path or HERE / "target_weights.json"))
-    nav = Path(nav_dir or HERE / "nav_cache")
+    nav = Path(nav_dir) if nav_dir else None                           # ISA-0945: None = the NAV door
 
     policy = {"bucket_totals": tw["bucket_totals"],
               "thresholds": tw["thresholds"],
@@ -4929,8 +4981,21 @@ def _selftest(verbose=True) -> int:
        and _rb["rows"]["BR2Q8G6"]["c3"].get("state") == "RESTRICTED"
        and _rb["rows"]["BR2Q8G6"]["c3"].get("t4_state") == "FIRING"
        and str(_rb["criteria"]["c3"]["state"]).startswith("RESTRICTED"))
-    _ro = rank_inputs(_u921, t4=_t4fix("OK"))
-    ck("ISA-0921 NEGATIVE CONTROL: with T4's band OK the firing fund is demoted in C3 exactly as before",
+    _rp = rank_inputs(_u921, t4=_t4fix("OK"))
+    ck("ISA-0921/ISA-1084 MUST-FIRE (Raj 16-Dec pin): with T4's band OK the firing fund STILL contributes 0 to C3, is "
+       "RESTRICTED and still SHOWS FIRING",
+       _rp["rows"].get("BR2Q8G6", {}).get("c3", {}).get("c3") == 0
+       and _rp["rows"]["BR2Q8G6"]["c3"].get("state") == "RESTRICTED"
+       and _rp["rows"]["BR2Q8G6"]["c3"].get("t4_state") == "FIRING"
+       and str(_rp["criteria"]["c3"]["state"]).startswith("RESTRICTED_PINNED"))
+    _m921 = sys.modules[__name__]
+    _pin0 = _m921.T4_C3_PINNED_FLAG_ONLY
+    try:
+        _m921.T4_C3_PINNED_FLAG_ONLY = False
+        _ro = rank_inputs(_u921, t4=_t4fix("OK"))
+    finally:
+        _m921.T4_C3_PINNED_FLAG_ONLY = _pin0
+    ck("ISA-0921 NEGATIVE CONTROL (pin off = Q1-B rollback): with T4's band OK the firing fund is demoted in C3 exactly as before",
        _ro["rows"].get("BR2Q8G6", {}).get("c3", {}).get("c3") == 2 and _ro["criteria"]["c3"]["state"] == "MEASURED")
     ck("ISA-0386: trailing return appears NOWHERE in the ranking table",
        not any(("return" in k.lower() or "alpha" in k.lower())

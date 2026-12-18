@@ -3121,6 +3121,7 @@ def build(month: str, root: str = HERE, as_of: Optional[str] = None, amendments_
         import capital_destination as _cd_ro
         _univ = json.load(open(os.path.join(HERE, "fund_universe.json"), encoding="utf-8"))
         _plan = _wr.recall(_split["fund_trims_gbp"], portfolio=portfolio, policy=tw, brake=_wf["brake"],
+                           excluded_donors={x.get("donor") for x in (_wf.get("sell_off") or {}).get("excluded_donors") or []},   # ISA-0971
                            universe=_univ, ranking=_cd_ro.rank_inputs_readonly(_univ, root),
                            incoming=[{"ticker": a["ticker"], "gbp": a["funding"]["fund_trims_gbp"]}
                                      for a in receipt["selected_actions"] if a["funding"]["fund_trims_gbp"] > EPS_GBP],
@@ -3210,6 +3211,7 @@ def build(month: str, root: str = HERE, as_of: Optional[str] = None, amendments_
                     import capital_destination as _cd_ro2
                     _u2 = json.load(open(os.path.join(HERE, "fund_universe.json"), encoding="utf-8"))
                     _pl2 = _wr2.recall(_sp2["fund_trims_gbp"], portfolio=portfolio, policy=tw, brake=_wf["brake"],
+                                       excluded_donors={x.get("donor") for x in (_wf.get("sell_off") or {}).get("excluded_donors") or []},   # ISA-0971
                                        universe=_u2, ranking=_cd_ro2.rank_inputs_readonly(_u2, root),
                                        incoming=[{"ticker": x["ticker"], "gbp": x["funding"]["fund_trims_gbp"]}
                                                  for x in _acts if x["funding"]["fund_trims_gbp"] > EPS_GBP],
