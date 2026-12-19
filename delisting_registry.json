@@ -11,7 +11,7 @@
       "fetch_failure",
       "UNKNOWN"
     ],
-    "updated": "2026-12-12T09:23:30+00:00"
+    "updated": "2026-12-18T09:11:04+00:00"
   },
   "names": {
     "F250-SPI|AAS.L": {
@@ -5238,7 +5238,7 @@
       "last_seen": "2026-10-16",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "BKH"
@@ -5265,8 +5265,8 @@
       "last_seen": "2026-09-18",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "CPRI"
     },
@@ -5333,8 +5333,8 @@
       "last_seen": "2026-09-18",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "ILMN"
     },
@@ -5360,7 +5360,7 @@
       "last_seen": "2026-10-16",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "NWE"
@@ -5386,7 +5386,7 @@
       "last_seen": "2026-10-16",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "OKTA"
@@ -5399,8 +5399,8 @@
       "last_seen": "2026-09-18",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "OLN"
     },
@@ -5426,8 +5426,8 @@
       "last_seen": "2026-09-18",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "P"
     },
@@ -5493,7 +5493,7 @@
       "last_seen": "2026-10-16",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "ROKU"
@@ -5519,8 +5519,8 @@
       "last_seen": "2026-09-18",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "SAM"
     },
@@ -5550,6 +5550,19 @@
       "terminal_return_pct": null,
       "ticker": "SIRI"
     },
+    "MIDCAP400|SN": {
+      "first_missing": "2026-12-18",
+      "first_seen": "2026-08-21",
+      "group": "MIDCAP400",
+      "last_price": null,
+      "last_seen": "2026-11-20",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 1,
+      "status": "suspected_gone",
+      "terminal_return_pct": null,
+      "ticker": "SN"
+    },
     "MIDCAP400|TCBI": {
       "first_missing": "2026-11-20",
       "first_seen": "2026-08-21",
@@ -5558,7 +5571,7 @@
       "last_seen": "2026-10-16",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "TCBI"
@@ -5571,8 +5584,8 @@
       "last_seen": "2026-09-18",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 2,
-      "status": "suspected_gone",
+      "runs_missing": 3,
+      "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "TWLO"
     },
@@ -5588,6 +5601,19 @@
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "TXNM"
+    },
+    "MIDCAP400|VAL": {
+      "first_missing": "2026-12-18",
+      "first_seen": "2026-08-21",
+      "group": "MIDCAP400",
+      "last_price": null,
+      "last_seen": "2026-11-20",
+      "reason": "UNKNOWN",
+      "reason_source": null,
+      "runs_missing": 1,
+      "status": "suspected_gone",
+      "terminal_return_pct": null,
+      "ticker": "VAL"
     },
     "MIDCAP400|VNT": {
       "first_missing": "2026-11-20",
@@ -5610,7 +5636,7 @@
       "last_seen": "2026-08-21",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "WBS"
@@ -5623,7 +5649,7 @@
       "last_seen": "2026-10-16",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "WFRD"
