@@ -267,7 +267,34 @@ REHEARSAL_BUDGET_S = 150        # one host call (180 s ceiling) - the rehearsal 
 SUITE_FULL_TIMEOUT_S = 170      # ISA-1083: a suite cut by a SHORTER timeout is not a verdict - it is re-run next call
 
 
-def rehearse(root: str = HERE, budget_s: float = REHEARSAL_BUDGET_S, runner=None, today=None) -> dict:
+NOT_REHEARSABLE = "NOT_REHEARSABLE_HERE"
+REHEARSAL_EXTERNAL_INPUTS = ("Cash Statement*.xlsx", "AJ Bell ISA Portfolio [0-9][0-9]-*.xlsx")   # read from the ISA folder
+
+
+def rehearsal_inputs_visible(root: str = HERE) -> dict:
+    """ISA-1087 (P10an R25): the engine and campaign suites read the broker files in the ISA folder ABOVE `Investment Analysis`.
+    On 18-Dec a screen session that could see only `Investment Analysis` reported both as FAILED on live data; a copy of LIVE
+    without the parent folder reproduces that exactly (engine 1 FAIL, NO_CASH_STATEMENT_FOUND). That is a fact about the
+    session, not about the framework. -> {visible, parent, missing[]}."""
+    import glob
+    parent = os.path.dirname(os.path.abspath(root))
+    missing = [p for p in REHEARSAL_EXTERNAL_INPUTS if not glob.glob(os.path.join(glob.escape(parent), p))]
+    return {"visible": not missing, "parent": parent, "missing": missing}
+
+
+def rehearsal_root(root: str = HERE, candidates=None) -> str:
+    """The root to rehearse on: `root` when it sees the ISA folder, else the same LIVE tree through a connected ISA folder."""
+    if rehearsal_inputs_visible(root)["visible"]:
+        return root
+    rel = os.path.join("Dashboard", "state", "framework_atlas_manifest.json")
+    for c in (candidates if candidates is not None else [os.path.expanduser("~/mnt/ISA/Investment Analysis")]):
+        a, b = os.path.join(root, rel), os.path.join(c, rel)
+        if os.path.exists(a) and os.path.exists(b) and os.path.getsize(a) == os.path.getsize(b) and rehearsal_inputs_visible(c)["visible"]:
+            return c
+    return root
+
+
+def rehearse(root: str = HERE, budget_s: float = REHEARSAL_BUDGET_S, runner=None, today=None, _vis=None) -> dict:
     """L3: run the SA suites not yet rehearsed this week on this build, within one call's budget. Never stages or writes an
     acceptance. -> the rehearsal document {build_id, week_of, suites{}, state RUNNING|PASS|FAIL}."""
     sys.path.insert(0, root)
@@ -276,6 +303,16 @@ def rehearse(root: str = HERE, budget_s: float = REHEARSAL_BUDGET_S, runner=None
     today = today or datetime.date.today()
     p = os.path.join(root, REHEARSAL_REL)
     doc = json.load(open(p)) if os.path.exists(p) else {}
+    if runner is None:                                                  # ISA-1087: an environment fact is never a suite verdict
+        vis = _vis or rehearsal_inputs_visible(root)
+        if not vis["visible"]:
+            nr = {"build_id": v.get("build_id"), "started_on": today.isoformat(), "attempted_on": today.isoformat(), "suites": {},
+                  "state": NOT_REHEARSABLE, "why": "ISA-1087: this session cannot see %s in %s - connect the ISA folder (the parent of "
+                  "Investment Analysis) and re-run; no suite was run" % (vis["missing"], vis["parent"])}
+            if doc.get("state") not in ("PASS", "FAIL", "RUNNING"):     # a real verdict on file is never overwritten by 'could not look'
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                json.dump(nr, open(p, "w"), indent=1)
+            return nr
     fresh = (doc.get("build_id") == v.get("build_id") and doc.get("started_on")
              and (today - datetime.date.fromisoformat(doc["started_on"])).days < 7)
     if not fresh or doc.get("state") in ("PASS", "FAIL"):
@@ -340,6 +377,8 @@ def acceptance_health(root: str = HERE, today=None, _cur=None, _receipt=None) ->
         if rh.get("state") == "FAIL":
             f.append(("ERROR", "ISA-0995 L3: the SA rehearsal of %s FAILED %s on current LIVE data - the next acceptance would be "
                       "REJECTED; fix before the pre-run" % (rh.get("completed_on"), rh.get("failed"))))
+        elif rh.get("state") == NOT_REHEARSABLE:
+            f.append(("WARN", "ISA-1087: the SA rehearsal could not run on %s - %s" % (rh.get("attempted_on"), rh.get("why"))))
         elif not rh.get("completed_on") or (today - datetime.date.fromisoformat(rh["completed_on"])).days > REHEARSAL_VALID_DAYS:
             f.append(("WARN", "ISA-0995 L3: no completed SA rehearsal in the last %d days (last %s)" % (
                       REHEARSAL_VALID_DAYS, rh.get("completed_on"))))
@@ -541,6 +580,20 @@ def _selftest_0995() -> list:
         ok("ISA-0995 L3 NEGATIVE CONTROL: an all-pass rehearsal reads PASS", r2["state"] == "PASS")
         ok("ISA-0995 L3 NEGATIVE CONTROL: a current acceptance + a passing rehearsal is OK",
            acceptance_health(d, today=datetime.date(2026, 12, 18), _cur={"state": "CURRENT"}, _receipt={})["state"] == "OK")
+        # ISA-1087: session visibility is typed, never a suite failure
+        _iv = os.path.join(d, "vis", "Investment Analysis"); os.makedirs(os.path.join(_iv, "Dashboard", "state"))
+        open(os.path.join(_iv, "Dashboard", "state", "framework_atlas_manifest.json"), "w").write("x")
+        ok("⚑ ISA-1087 MUST-FIRE: a root whose parent holds no broker files is not rehearsable",
+           rehearsal_inputs_visible(_iv)["visible"] is False and len(rehearsal_inputs_visible(_iv)["missing"]) == 2)
+        _ip = os.path.join(d, "isa", "Investment Analysis"); os.makedirs(os.path.join(_ip, "Dashboard", "state"))
+        open(os.path.join(_ip, "Dashboard", "state", "framework_atlas_manifest.json"), "w").write("x")
+        for _n in ("Cash Statement Current Tax Year 2026-2027.xlsx", "AJ Bell ISA Portfolio 05-Dec-26.xlsx"):
+            open(os.path.join(d, "isa", _n), "w").write("x")
+        ok("ISA-1087 NEGATIVE CONTROL: the broker files in the parent make it rehearsable", rehearsal_inputs_visible(_ip)["visible"])
+        ok("⚑ ISA-1087 MUST-FIRE: the rehearsal re-roots to a connected ISA folder holding the same tree",
+           rehearsal_root(_iv, [_ip]) == _ip)
+        ok("ISA-1087 NEGATIVE CONTROL: a visible root is never re-rooted; no candidate leaves the root unchanged",
+           rehearsal_root(_ip, [_iv]) == _ip and rehearsal_root(_iv, []) == _iv)
         rp = rehearse(d, budget_s=-1, runner=lambda n: (True, "ok"), today=datetime.date(2026, 12, 25))
         ok("ISA-0995 L3: a call out of budget leaves the rehearsal RUNNING (resumable), never PASS",
            rp["state"] == "RUNNING" and not rp["suites"])
@@ -567,11 +620,11 @@ def _selftest_0995() -> list:
         os.makedirs(os.path.join(d2, "Dashboard", "state"))
         try:
             subprocess.run = _fake_run
-            rc = rehearse(d2, budget_s=10, today=datetime.date(2026, 12, 13))
+            rc = rehearse(d2, budget_s=10, today=datetime.date(2026, 12, 13), _vis={"visible": True})
             ok("⚑ ISA-1083 MUST-FIRE: a suite cut by a budget-shortened timeout is NOT stored and the rehearsal stays RUNNING",
                rc["state"] == "RUNNING" and not rc["suites"] and _seen and _seen[0] < SUITE_FULL_TIMEOUT_S)
             _seen.clear()
-            rf = rehearse(d2, budget_s=1e9, today=datetime.date(2026, 12, 13))
+            rf = rehearse(d2, budget_s=1e9, today=datetime.date(2026, 12, 13), _vis={"visible": True})
             ok("ISA-1083 NEGATIVE CONTROL: a timeout at the FULL suite ceiling is still a FAIL (TIMEOUT)",
                rf["state"] == "FAIL" and all(v["tail"] == "TIMEOUT" for v in rf["suites"].values())
                and set(_seen) == {SUITE_FULL_TIMEOUT_S})
@@ -585,10 +638,12 @@ def _selftest_0995() -> list:
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if "--rehearse" in argv:                                            # ISA-0995 L3
-        r = rehearse(HERE)
+        r = rehearse(rehearsal_root(HERE))
         print(json.dumps({k: r.get(k) for k in ("build_id", "started_on", "state", "failed")}, default=str))
-        print("SA_REHEARSAL %s %d/%d" % ("COMPLETE " + r["state"] if r["state"] in ("PASS", "FAIL") else "RUNNING",
+        print("SA_REHEARSAL %s %d/%d" % ("COMPLETE " + r["state"] if r["state"] in ("PASS", "FAIL", NOT_REHEARSABLE) else "RUNNING",
                                          len(r["suites"]), len(SUITES)))
+        if r["state"] == NOT_REHEARSABLE:
+            print(r["why"])
         return 0 if r["state"] != "FAIL" else 1
     if "--health" in argv:
         h = acceptance_health(HERE)

@@ -366,7 +366,8 @@ def population(frame_rows, cons_rows) -> dict:
     rejected = {}
     for r in cons_rows:
         if str(r.get("scored")).lower() != "true":
-            g = r.get("gate_code") or "UNSPECIFIED"
+            # ISA-1093: no gate rejected it and it was not scored -> its scoring fetch failed after the gates
+            g = r.get("gate_code") or ("UNSCORED_AFTER_GATES" if not (r.get("gate_reason") or "").strip() else "UNSPECIFIED")
             rejected[g] = rejected.get(g, 0) + 1
     universe = len(cons_rows)
     scored = len(frame_rows)
@@ -414,6 +415,11 @@ def _selftest(verbose: bool = True) -> int:
             print(("  ok   " if cond else "  FAIL ") + name)
         if not cond:
             fails.append(name)
+
+    _pp = population([{"final_status": "CANDIDATE_RANKABLE"}], [{"scored": "True"}, {"scored": "False", "gate_code": "", "gate_reason": ""},
+                                                               {"scored": "False", "gate_code": "Gate 1", "gate_reason": "x"}])
+    ck("ISA-1093 MUST-FIRE: a gate-passer that never scored is typed UNSCORED_AFTER_GATES, never UNSPECIFIED",
+       _pp["gate_rejected_by_code"] == {"UNSCORED_AFTER_GATES": 1, "Gate 1": 1} and _pp["state"] == "RECONCILED")
 
     td = tempfile.mkdtemp(prefix="screen_completion_")
     os.makedirs(os.path.join(td, "screen_history"))

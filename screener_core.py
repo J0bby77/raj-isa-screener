@@ -500,16 +500,43 @@ def dated_cagr(series_dated, k):
     return compute_cagr(series_dated[k][1], series_dated[0][1], yrs), yrs
 
 
+def _skeleton_lead(stmt_df):
+    """ISA-1091 (P10an R25): how many of the NEWEST columns are provider SKELETONS.
+
+    Just after a company reports, the provider publishes a new period column holding only headline rows (Total Revenue,
+    EPS, average shares, dividend per share - 5-6 rows of ~45) and fills the rest weeks later, from the filing. Measured
+    19-Dec-2026 on 258 rankable SP500 names: skeleton columns hold 10-19% of the next column's rows, complete ones 79%+;
+    nothing lies between, so STMT_SKELETON_MAX_FILL 0.5 separates them without judgement."""
+    cols = _cols_desc(stmt_df)
+    pos = {c: i for i, c in enumerate(stmt_df.columns)}
+    fill = [int(stmt_df.iloc[:, pos[c]].notna().sum()) for c in cols]
+    k = 0
+    while k + 1 < len(fill) and fill[k] < _cfg.STMT_SKELETON_MAX_FILL * max(fill[k + 1:]):
+        k += 1
+    return k
+
+
+def stmt_period_fields(stmt_df):
+    """ISA-1091: {stmt_value_period, stmt_provisional_period} - the period every level / ratio was read on, and the newer
+    period the provider has only published in headline form (None when there is none). Typed on the scored row."""
+    if stmt_df is None or getattr(stmt_df, "empty", True):
+        return {"stmt_value_period": None, "stmt_provisional_period": None}
+    cols, k = _cols_desc(stmt_df), _skeleton_lead(stmt_df)
+    return {"stmt_value_period": str(cols[k])[:10], "stmt_provisional_period": (str(cols[0])[:10] if k else None)}
+
+
 def get_stmt_value(stmt_df, row_keys, col_idx=0):
     """
     Extract a value from a yfinance statement DataFrame.
     stmt_df: DataFrame with dates as columns, metrics as index.
     row_keys: list of label strings to try in order.
-    col_idx: column index (0 = most recent BY DATE - B09-R04, never the provider's column order).
+    col_idx: column index (0 = most recent COMPLETE period BY DATE - B09-R04, never the provider's column order;
+             ISA-1091: a leading provider skeleton column is not a period a level or ratio can be read on. The SERIES
+             readers keep it, because the headline revenue / EPS it does hold are reported, dated figures).
     """
     if stmt_df is None or stmt_df.empty:
         return None
-    cols = _cols_desc(stmt_df)
+    cols = _cols_desc(stmt_df)[_skeleton_lead(stmt_df):]
     if col_idx >= len(cols):
         return None
     col = cols[col_idx]
@@ -1593,7 +1620,10 @@ def _sector_excluded_nasdaq(info):
 
 
 def gate1_pass(info, nasdaq_mode=False):
-    """Returns (pass: bool, reason: str, gate_code: str)."""
+    """Returns (pass: bool|None, reason: str, gate_code: str). None = the gate could not be evaluated."""
+    # ISA-1094 (P10an R25): Gate 1 IS a sector test. With neither sector nor industry it used to pass by default.
+    if not str((info or {}).get("sector") or "").strip() and not str((info or {}).get("industry") or "").strip():
+        return None, "GATE_DATA_UNRESOLVED: provider returned no sector or industry - Gate 1 cannot be evaluated", "GATE_DATA_UNRESOLVED"
     fn = _sector_excluded_nasdaq if nasdaq_mode else _sector_excluded_standard
     excluded, reason = fn(info)
     if excluded:
@@ -2023,7 +2053,7 @@ def apply_gates_standard(ticker_sym, info, income_stmt, cashflow):
     # Gate 1
     g1, reason1, code1 = gate1_pass(info, nasdaq_mode=False)
     if not g1:
-        return {"gate_pass": False, "gate_code": code1, "gate_reason": reason1}
+        return {"gate_pass": (None if g1 is None else False), "gate_code": code1, "gate_reason": reason1}
 
     # Gate 2
     g2, reason2, code2, gm = gate2_pass(income_stmt, info, nasdaq_mode=False, cashflow=cashflow, ticker=ticker_sym)
@@ -2322,6 +2352,16 @@ def emit_gate_variables(constituents_df, info_map, stmt_map, gate_data, group, r
         return {"error": str(e)}
 
 
+def attach_passer_sector(passers_df, info_map):
+    """ISA-1094 (P10an R25): passers carry the provider sector / industry like exclusions do. The constituent feed has none
+    for most indices, so the ISA-0375 at-risk denominator counted 5 passers of 310 (SP500 19-Dec) and every lift read ~1."""
+    if passers_df is None or passers_df.empty or "ticker" not in passers_df.columns:
+        return passers_df
+    for k in ("sector", "industry"):
+        passers_df[k] = passers_df["ticker"].map(lambda t: (info_map.get(t, {}) or {}).get(k, "") or "")
+    return passers_df
+
+
 def screen_group_standard(constituents_df, info_map, stmt_map, save_csv_fn=None):
     """
     Run Gates 1–4 for all tickers in a standard (non-Nasdaq) group.
@@ -2356,7 +2396,7 @@ def screen_group_standard(constituents_df, info_map, stmt_map, save_csv_fn=None)
             exclusions.append({**row, "gate_code": result["gate_code"],
                                 "gate_reason": result["gate_reason"]})
 
-    passers_df    = pd.DataFrame(passers).reset_index(drop=True)
+    passers_df    = attach_passer_sector(pd.DataFrame(passers).reset_index(drop=True), info_map)
     exclusions_df = pd.DataFrame(exclusions).reset_index(drop=True)
     # Attach yfinance sector/industry to every exclusion row (the bare constituent row
     # carries neither for most indices). info_map holds the values used during gating.
@@ -2393,7 +2433,7 @@ def screen_group_nasdaq(constituents_df, outputs_dir, group, run_date):
         g1, reason1, code1 = gate1_pass(info, nasdaq_mode=True)
         if not g1:
             phase1_excl.append({**row, "gate_code": code1, "gate_reason": reason1, "phase": 1})
-            gate_data[sym] = {"gate_pass": False, "gate_code": code1, "gate_reason": reason1}
+            gate_data[sym] = {"gate_pass": (None if g1 is None else False), "gate_code": code1, "gate_reason": reason1}
         else:
             phase1_passers.append(row)
 
@@ -2465,7 +2505,7 @@ def screen_group_nasdaq(constituents_df, outputs_dir, group, run_date):
                           "gross_margin": gm, "fcf_pos_years": fcf_pos, "rev_cagr_3yr": rev_cagr}
 
     all_excl = phase1_excl + phase2_excl
-    passers_df    = pd.DataFrame(phase2_passers).reset_index(drop=True)
+    passers_df    = attach_passer_sector(pd.DataFrame(phase2_passers).reset_index(drop=True), info_map)
     exclusions_df = pd.DataFrame(all_excl).reset_index(drop=True)
     # Attach yfinance sector/industry to every exclusion row (constituent feed has no industry
     # and we prefer the yfinance sector used during gating).
@@ -2785,6 +2825,9 @@ def score_part_a(ticker_sym, info, income_stmt, cashflow, balance_sheet,
     # ── FCF Margin ────────────────────────────────────────────────────────────
     latest_fcf = fcf_series[0][1] if fcf_series else None
     latest_rev = rev_series[0][1] if rev_series else None
+    out.update(stmt_period_fields(income_stmt))
+    if out["stmt_provisional_period"]:      # ISA-1091: margins divide by the revenue of the SAME complete period
+        latest_rev = get_stmt_value(income_stmt, ["Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue"])
     fcf_margin = (latest_fcf / latest_rev) if (latest_fcf and latest_rev and latest_rev > 0) else None
     out["fcf_margin"] = fcf_margin
     out["score_fcf_margin"] = _score2(fcf_margin, 0.10, 0.05)
@@ -3585,8 +3628,10 @@ def compute_val_hist(ticker_sym, info, scoring_data, income_stmt, cashflow):
     # The legacy keys are computed UNCHANGED so nothing that reads them shifts underneath.
     # The new anchor is emitted alongside, and E[r] consumes the new one.
     _all_pe    = [v for v in hist_pe.values() if v and not math.isnan(v)]
-    valid_pe   = [v for v in list(hist_pe.values())[-3:]   if v and not math.isnan(v)]
-    valid_pfcf = [v for v in list(hist_pfcf.values())[-3:] if v and not math.isnan(v)]
+    # ISA-1092 (P10an R25): the LATEST three years. Both dicts are built newest-first, so `list(...)[-3:]` kept the three
+    #   OLDEST of four or five and dropped the most recent year (NVDA 19-Dec: 152.5 vs 68.1 on the latest three).
+    valid_pe   = [hist_pe[y] for y in sorted(hist_pe, reverse=True)[:3] if hist_pe[y] and not math.isnan(hist_pe[y])]
+    valid_pfcf = [hist_pfcf[y] for y in sorted(hist_pfcf, reverse=True)[:3] if hist_pfcf[y] and not math.isnan(hist_pfcf[y])]
 
     _anchor_pe = sorted(_all_pe)[-5:] if _all_pe else []
     if len(_anchor_pe) >= 2:
@@ -3902,6 +3947,7 @@ FIELD_MAP = [
     "analyst_rating", "num_analysts", "next_earnings", "currency",
     "scoring_venue_exchange", "scoring_venue_status",          # ISA-0987 (P10aj R21)
     "dividend_yield_pct", "dividend_yield_status",             # ISA-1069 B (P10aj R21)
+    "stmt_value_period", "stmt_provisional_period",            # ISA-1091 (P10an R25)
     "score_b_fwd_pe", "score_b_ev_ebitda", "score_b_price_fcf", "score_b_fcf_yield",
     "score_b_earn_yield", "score_b_52wk", "score_b_div_payout", "score_b_fwd_eps",
     "score_b_target_upside", "score_b_stress",
@@ -4424,11 +4470,14 @@ def _margin_trajectory_score(quarterly_income_stmt):
     try:
         if quarterly_income_stmt is None or quarterly_income_stmt.empty:
             return None, None
-        rev = get_stmt_series(quarterly_income_stmt, ["Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue"], max_periods=3)
-        oi  = get_stmt_series(quarterly_income_stmt, ["Operating Income", "OperatingIncome", "Total Operating Income As Reported"], max_periods=3)
-        if len(rev) < 2 or len(oi) < 2:
+        # ISA-1091: pair revenue and operating income BY DATE. The newest quarter is often a provider skeleton (revenue, no
+        #   operating income), so pairing by list position divided one quarter's income by the next quarter's revenue.
+        rev = dict(get_stmt_series_dated(quarterly_income_stmt, ["Total Revenue", "Operating Revenue", "Revenue", "TotalRevenue"], 3))
+        oi  = dict(get_stmt_series_dated(quarterly_income_stmt, ["Operating Income", "OperatingIncome", "Total Operating Income As Reported"], 3))
+        both = sorted(set(rev) & set(oi), reverse=True)[:2]
+        if len(both) < 2:
             return None, None
-        rn, rp = rev[0][1], rev[1][1]; on, op = oi[0][1], oi[1][1]
+        rn, rp = rev[both[0]], rev[both[1]]; on, op = oi[both[0]], oi[both[1]]
         if None in (rn, rp, on, op) or rn <= 0 or rp <= 0:
             return None, None
         rev_up = rn > rp
@@ -5309,6 +5358,55 @@ def _selftest_stoxx_resume():
     assert p0 == 0 and [x["ticker"] for x in r0] == ["T0.PA", "T1.PA"], "ISA-0879: no cache/deadline = the old single shot"
 
 
+def _selftest_stmt_periods():
+    """ISA-1091 / ISA-1092 / ISA-1094 (P10an R25) on the AVGO / NVDA provider shapes of 19-Dec-2026."""
+    _yrs = [pd.Timestamp("2025-10-31"), pd.Timestamp("2024-10-31"), pd.Timestamp("2023-10-31"), pd.Timestamp("2022-10-31")]
+    _rows = ["Total Revenue", "Gross Profit", "Operating Income", "EBIT", "EBITDA", "Net Income", "Interest Expense", "Tax Rate For Calcs",
+             "Diluted EPS", "Diluted Average Shares"]
+    full = pd.DataFrame([[200.0, 160.0, 130.0, 100.0], [140.0, 100.0, 80.0, 60.0], [80.0, 50.0, 40.0, 30.0], [80.0, 50.0, 40.0, 30.0],
+                         [90.0, 60.0, 50.0, 40.0], [60.0, 40.0, 30.0, 20.0], [4.0, 4.0, 4.0, 4.0], [0.2, 0.2, 0.2, 0.2],
+                         [6.0, 4.0, 3.0, 2.0], [10.0, 10.0, 10.0, 10.0]], index=_rows, columns=_yrs)
+    nan = float("nan")
+    skel = full.copy(); skel.insert(0, pd.Timestamp("2026-10-31"), [320.0, nan, nan, nan, nan, nan, nan, nan, 9.0, 10.0])
+    GP = ["Gross Profit"]; RV = ["Total Revenue"]
+    assert get_stmt_value(full, GP) == 140.0 and _skeleton_lead(full) == 0, "NEGATIVE CONTROL ISA-1091: a complete newest period is read unchanged"
+    assert _skeleton_lead(skel) == 1 and get_stmt_value(skel, GP) == 140.0 and get_stmt_value(skel, RV) == 200.0, (
+        "MUST-FIRE ISA-1091: a headline-only newest column is not a level period - gross profit AND revenue come from 2025")
+    assert get_stmt_series_dated(skel, RV)[0][1] == 320.0, "ISA-1091: the reported headline revenue stays in the dated series"
+    _cf = pd.DataFrame([[70.0, 50.0, 40.0, 30.0], [-10.0, -10.0, -10.0, -10.0], [80.0, 60.0, 50.0, 40.0]],
+                       index=["Free Cash Flow", "Capital Expenditure", "Operating Cash Flow"], columns=_yrs)
+    _in = {"sector": "Technology", "industry": "Semiconductors"}
+    _g = apply_gates_standard("AVGO", _in, skel, _cf)
+    assert _g["gate_pass"] is True and abs(_g["gross_margin"] - 0.7) < 1e-9, ("MUST-FIRE ISA-1091: the AVGO shape passes the gates on 2025 margins", _g)
+    assert abs(_g["rev_cagr_3yr"] - ((320.0 / 130.0) ** (1 / 3.0) - 1)) < 1e-6, ("ISA-1091: Gate 4 uses the reported 2026 revenue", _g)
+    _a0 = score_part_a("T", _in, full, _cf, pd.DataFrame(), None); _a1 = score_part_a("T", _in, skel, _cf, pd.DataFrame(), None)
+    for k in ("gross_margin", "operating_margin", "fcf_margin", "capex_intensity", "op_margin_trend", "interest_coverage"):
+        assert _a0.get(k) == _a1.get(k), ("MUST-FIRE ISA-1091: no ratio mixes two fiscal years", k, _a0.get(k), _a1.get(k))
+    assert _a1["stmt_provisional_period"] == "2026-10-31" and _a1["stmt_value_period"] == "2025-10-31" and _a0["stmt_provisional_period"] is None
+    empty_gp = skel.drop(index="Gross Profit")
+    assert gate2_pass(empty_gp, _in)[2] == "GATE_DATA_UNRESOLVED", "NEGATIVE CONTROL ISA-1091: a genuinely absent gross profit stays UNRESOLVED"
+    q = pd.DataFrame([[130.0, 120.0, 100.0], [nan, 60.0, 45.0]] + [[nan, 1.0, 1.0]] * 8,
+                     index=["Total Revenue", "Operating Income"] + ["r%d" % i for i in range(8)],
+                     columns=[pd.Timestamp("2026-10-31"), pd.Timestamp("2026-07-31"), pd.Timestamp("2026-04-30")])
+    assert _margin_trajectory_score(q) == (5.0, 2), ("MUST-FIRE ISA-1091: July vs April on their own revenues (50.0% vs 45.0%)", _margin_trajectory_score(q))
+    q2 = q.copy(); q2.iloc[1, 0] = 78.0
+    assert _margin_trajectory_score(q2) == (10.0, 2), ("NEGATIVE CONTROL ISA-1091: complete quarters pair as before", _margin_trajectory_score(q2))
+    # ISA-1092: the '3yr average' is the latest three years
+    _px = pd.DataFrame({"Close": [100.0] * 1500}, index=pd.date_range("2021-01-01", periods=1500, freq="D"))
+    _ep = pd.DataFrame([[10.0, 5.0, 2.0, 1.0]], index=["Diluted EPS"], columns=_yrs)
+    _vh = compute_val_hist("T", {"trailingPE": 10.0}, {"history": _px}, _ep, pd.DataFrame())
+    assert _vh["val_hist_pe_3yr_avg"] == round((10.0 + 20.0 + 50.0) / 3, 1), (
+        "MUST-FIRE ISA-1092: 2025/2024/2023 (10, 20, 50), never 2024/2023/2022 (20, 50, 100)", _vh["val_hist_pe_3yr_avg"])
+    _vh3 = compute_val_hist("T", {"trailingPE": 10.0}, {"history": _px}, _ep[_yrs[:3]], pd.DataFrame())
+    assert _vh3["val_hist_pe_3yr_avg"] == _vh["val_hist_pe_3yr_avg"], "NEGATIVE CONTROL ISA-1092: with exactly three years nothing is dropped"
+    assert gate1_pass({"exchange": "NMS"})[0] is None and gate1_pass({}, nasdaq_mode=True)[2] == "GATE_DATA_UNRESOLVED", (
+        "MUST-FIRE ISA-1094: no sector and no industry -> typed unresolved, never a pass")
+    assert gate1_pass(_in)[0] is True and gate1_pass({"industry": "Banks - Regional", "sector": "Financial Services"})[0] is False, (
+        "NEGATIVE CONTROL ISA-1094: a present sector is judged as before")
+    _pdf = attach_passer_sector(pd.DataFrame({"ticker": ["A"]}), {"A": _in})
+    assert list(_pdf["sector"]) == ["Technology"] and attach_passer_sector(pd.DataFrame(), {}).empty, "ISA-1094: passers carry the provider sector"
+
+
 def _selftest():
     """ISA-0720 (23-Sep-2026) — the forward-growth observation contract, on the COCO shapes."""
     _selftest_stoxx_resume()
@@ -5398,8 +5496,9 @@ def _selftest():
     assert _pa.get("eps_series_basis") == EPS_BASIS_DERIVED and _pa.get("eps_cagr") is not None and _pa.get("eps_cagr") > 0.25         and _pa.get("share_count_change") is not None and _pa.get("share_count_change") < 0, (
         "MUST-FIRE ISA-1071: Part A scores EPS CAGR and share-count change on the Dec-2026 statement shape",
         {k: _pa.get(k) for k in ("eps_series_basis", "eps_cagr", "share_count_change", "shares_series_basis")})
+    _selftest_stmt_periods()
     print("screener_core selftest OK (ISA-0720 forward-growth observation; ISA-1031 blend reader; ISA-0711 yf_symbol; "
-          "ISA-1071 typed EPS/share series)")
+          "ISA-1071 typed EPS/share series; ISA-1091 skeleton periods; ISA-1092 latest-three val-hist; ISA-1094 Gate 1 sector)")
     return 0
 
 if __name__ == "__main__":

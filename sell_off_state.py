@@ -15,8 +15,9 @@ THE RULE (Run_Context Standing Constraints; Raj Q1-A / Q2-A, 25-Nov-2026):
   the drawdown protocol are untouched.
 
 FRESHNESS without a tunable number: a series is fresh when its last daily close is on or after the last COMPLETED
-weekday before the check date. A holiday or a failed fetch therefore reads UNKNOWN, and UNKNOWN restricts exactly as
-ACTIVE does (R4.3: a control fed a null never passes).
+SESSION of its exchange before the check date (ISA-1096, Raj 19-Dec-2026: London and US full-day holidays are computed by
+rule; any other venue keeps the weekday test). A missed session or a failed fetch reads UNKNOWN, and UNKNOWN restricts
+exactly as ACTIVE does (R4.3: a control fed a null never passes).
 
 ROLLBACK (R4.13): SELL_OFF_RULE_ENFORCED = False -> state_for() returns NOT_ENFORCED (never restricts); the
 measurement is still produced and published.
@@ -64,7 +65,64 @@ def last_completed_weekday(today: dt.date) -> dt.date:
     return d
 
 
-def series_state(closes: List[Tuple[dt.date, float]], today: dt.date, drop_pct: float, window: int) -> dict:
+def _easter(y: int) -> dt.date:
+    """Gregorian Easter Sunday (anonymous algorithm)."""
+    a, b, c = y % 19, y // 100, y % 100
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    m = (32 + 2 * e + 2 * i - h - k) % 7
+    n = (a + 11 * h + 22 * m) // 451
+    p = h + m - 7 * n + 114
+    return dt.date(y, p // 31, p % 31 + 1)
+
+
+def _nth(y: int, m: int, wd: int, n: int) -> dt.date:
+    """The n-th weekday `wd` (Mon=0) of a month; n = -1 is the last."""
+    if n > 0:
+        d = dt.date(y, m, 1)
+        return d + dt.timedelta(days=(wd - d.weekday()) % 7 + 7 * (n - 1))
+    d = (dt.date(y + (m == 12), m % 12 + 1, 1)) - dt.timedelta(days=1)
+    return d - dt.timedelta(days=(d.weekday() - wd) % 7)
+
+
+def exchange_venue(ticker: str) -> Optional[str]:
+    """'LSE' for .L, 'US' for an unsuffixed symbol, None (weekday test) for anything else."""
+    t = str(ticker or "").strip().upper()
+    return "LSE" if t.endswith(".L") else ("US" if t and "." not in t and not t.startswith("^") else None)
+
+
+def exchange_holidays(y: int, venue: Optional[str]) -> set:
+    """Full-day closures that fall on weekdays. Checked 19-Dec-2026 against a year of VUAG.L and AAXJ daily bars: every weekday the
+    provider has no bar is in this set, except 06-Mar-2026 (VUAG.L, a provider gap - which must stay a gap). One-off royal
+    holidays are not predictable and read as a missed session (UNKNOWN restricts)."""
+    E = _easter(y); D = dt.timedelta
+    if venue == "LSE":
+        ny = dt.date(y, 1, 1)
+        out = {ny + D(days={5: 2, 6: 1}.get(ny.weekday(), 0)), E - D(days=2), E + D(days=1), _nth(y, 5, 0, 1), _nth(y, 5, 0, -1), _nth(y, 8, 0, -1)}
+        xm = dt.date(y, 12, 25).weekday()          # Christmas / Boxing Day with Monday-Tuesday substitutes
+        out |= {dt.date(y, 12, x) for x in ({4: (25, 28), 5: (27, 28), 6: (26, 27)}.get(xm, (25, 26)))}
+        return out
+    if venue == "US":
+        def obs(d, sat_back=True):
+            return d - D(days=1) if d.weekday() == 5 and sat_back else (d + D(days=1) if d.weekday() == 6 else d)
+        out = {obs(dt.date(y, 1, 1), sat_back=False), _nth(y, 1, 0, 3), _nth(y, 2, 0, 3), E - D(days=2), _nth(y, 5, 0, -1), obs(dt.date(y, 6, 19)),
+               obs(dt.date(y, 7, 4)), _nth(y, 9, 0, 1), _nth(y, 11, 3, 4), obs(dt.date(y, 12, 25))}
+        return {d for d in out if d.weekday() < 5}
+    return set()
+
+
+def last_completed_session(today: dt.date, ticker: Optional[str] = None) -> dt.date:
+    """ISA-1096: the last weekday before `today` on which the ticker's exchange was open."""
+    v = exchange_venue(ticker) if ticker else None
+    d = last_completed_weekday(today)
+    while v and d in exchange_holidays(d.year, v):
+        d = last_completed_weekday(d)
+    return d
+
+
+def series_state(closes: List[Tuple[dt.date, float]], today: dt.date, drop_pct: float, window: int, ticker: Optional[str] = None) -> dict:
     """One series against its window high. closes = [(date, close)] ascending. Pure."""
     c = [(d, float(v)) for d, v in (closes or []) if v is not None and float(v) > 0]
     if len(c) < window:
@@ -75,9 +133,9 @@ def series_state(closes: List[Tuple[dt.date, float]], today: dt.date, drop_pct: 
     dd = 100.0 * (last / hi - 1.0)
     out = {"last_date": last_d.isoformat(), "last_close": round(last, 4), "high": round(hi, 4), "high_date": hi_d.isoformat(),
            "drawdown_pct": round(dd, 2), "threshold_pct": drop_pct, "window": window, "n_obs": len(c)}
-    if last_d < last_completed_weekday(today):
-        return dict(out, state=UNKNOWN, why="stale: last close %s is before the last completed weekday %s"
-                    % (last_d, last_completed_weekday(today)))
+    _ls = last_completed_session(today, ticker)
+    if last_d < _ls:
+        return dict(out, state=UNKNOWN, why="stale: last close %s is before the last completed session %s" % (last_d, _ls))
     return dict(out, state=ACTIVE if round(-dd, 6) >= float(drop_pct) else CLEAR)   # rounded: 92/100-1 is -7.99999..
 
 
@@ -85,8 +143,45 @@ def yfinance_closes(ticker: str, period: str = "6mo") -> List[Tuple[dt.date, flo
     """Daily closes from yfinance - the source drawdown_monitor already uses for VUAG.L. The sell-off legs read 6mo;
     the email s6 benchmark returns (ISA-0964) read '2y' through the SAME reader (YTD needs the prior year-end close)."""
     import yfinance as yf
-    h = yf.Ticker(ticker).history(period=period, auto_adjust=False)
-    return [(i.date(), float(v)) for i, v in h["Close"].dropna().items()]
+    k = yf.Ticker(ticker)
+    h = k.history(period=period, auto_adjust=False)
+    rows = [(i.date(), float(v)) for i, v in h["Close"].items()]
+    try:
+        meta = k.history_metadata or {}
+    except Exception:                                               # noqa: BLE001 - no metadata -> nothing is completed
+        meta = {}
+    return complete_last_bar(rows, meta)
+
+
+def _stamp(x):
+    """A provider timestamp (epoch seconds or Timestamp) as an aware datetime, else None."""
+    try:
+        return dt.datetime.fromtimestamp(x, dt.timezone.utc) if isinstance(x, (int, float)) else (
+            x.to_pydatetime() if hasattr(x, "to_pydatetime") else (x if isinstance(x, dt.datetime) else None))
+    except Exception:                                               # noqa: BLE001
+        return None
+
+
+def complete_last_bar(rows: List[Tuple[dt.date, float]], meta: dict) -> List[Tuple[dt.date, float]]:
+    """ISA-1096 (P10an R25): drop blank closes; a blank LAST bar is completed from the provider's own official close when - and only
+    when - that last trade is stamped on the SAME date, at or after that session's close, and within 2x of the previous close
+    (unit guard). On Sat 19-Dec every London ETF had a blank 18-Dec bar while the same response carried the 16:35 auction price
+    (VUAG.L 110.68). Pure."""
+    good = [(d, v) for d, v in rows if v == v and v > 0]
+    if not rows or rows[-1][1] == rows[-1][1]:
+        return good
+    d = rows[-1][0]
+    px, at = (meta or {}).get("regularMarketPrice"), _stamp((meta or {}).get("regularMarketTime"))
+    end = _stamp((((meta or {}).get("currentTradingPeriod") or {}).get("regular") or {}).get("end"))
+    try:
+        px = float(px)
+    except (TypeError, ValueError):
+        return good
+    if at is None or end is None or at.tzinfo is None or end.tzinfo is None or at.date() != d or end.date() != d or at < end:
+        return good
+    if not good or not (0.5 < px / good[-1][1] < 2.0):
+        return good
+    return good + [(d, px)]
 
 
 def disorderly(root: str = HERE, today: Optional[dt.date] = None) -> dict:
@@ -148,7 +243,7 @@ def measure(donors: Iterable[str] = (), today: Optional[dt.date] = None, root: s
         if t in out["series"]:
             return out["series"][t]
         try:
-            s = series_state(fetch(t), today, drop, W)
+            s = series_state(fetch(t), today, drop, W, t)
         except Exception as exc:                                    # noqa: BLE001
             s = {"state": UNKNOWN, "why": "fetch failed: %s: %s" % (type(exc).__name__, str(exc)[:120])}
         s["ticker"] = t
@@ -165,7 +260,7 @@ def measure(donors: Iterable[str] = (), today: Optional[dt.date] = None, root: s
             out["donors"][sd] = {"state": UNKNOWN, "why": "no mandate comparator declared for %s" % sd}
             continue
         loc = one(t, float(r["local_drop_pct"])) if t != r["overall_benchmark"] else \
-            series_state(fetch(t), today, float(r["local_drop_pct"]), W)
+            series_state(fetch(t), today, float(r["local_drop_pct"]), W, t)
         out["donors"][sd] = {"comparator": t, "state": loc["state"], "drawdown_pct": loc.get("drawdown_pct"),
                              "why": loc.get("why")}
     return out
@@ -292,6 +387,36 @@ def _selftest(verbose: bool = True) -> int:
     ok("temporal repeat_same_occurrence: the same check twice -> identical", r1 == series_state(path(fri, 99.0), sat, 8.0, 63))
     ok("temporal next_occurrence: checked Tuesday with Friday's close -> stale UNKNOWN",
        series_state(path(fri, 99.0), dt.date(2026, 12, 1), 8.0, 63)["state"] == UNKNOWN)
+    # ── ISA-1096 (P10an R25, Raj 19-Dec-2026): exchange sessions and the blank last bar ──
+    _D = dt.date
+    _lse26 = {_D(2026, 1, 1), _D(2026, 4, 3), _D(2026, 4, 6), _D(2026, 5, 4), _D(2026, 5, 25), _D(2026, 8, 31), _D(2026, 12, 25), _D(2026, 12, 28)}
+    _us26 = {_D(2026, 1, 1), _D(2026, 1, 19), _D(2026, 2, 16), _D(2026, 4, 3), _D(2026, 5, 25), _D(2026, 6, 19), _D(2026, 7, 3), _D(2026, 9, 7),
+             _D(2026, 11, 26), _D(2026, 12, 25)}
+    ok("ISA-1096: the computed 2026 closures equal the published London and US calendars",
+       exchange_holidays(2026, "LSE") == _lse26 and exchange_holidays(2026, "US") == _us26, (exchange_holidays(2026, "LSE"), exchange_holidays(2026, "US")))
+    ok("ISA-1096: substitutes - London closes 27/28-Dec-2027 and 03-Jan-2028; the US does not observe a Saturday New Year",
+       {_D(2027, 12, 27), _D(2027, 12, 28)} <= exchange_holidays(2027, "LSE") and _D(2028, 1, 3) in exchange_holidays(2028, "LSE")
+       and not any(d.month == 1 and d.day <= 3 for d in exchange_holidays(2028, "US")))
+    _ny = path(_D(2026, 12, 31), 95.0)
+    ok("MUST-FIRE ISA-1096: Sat 02-Jan-2027 with the 31-Dec close is MEASURED, not blocked by New Year's Day",
+       series_state(_ny, _D(2027, 1, 2), 8.0, 63, "VUAG.L")["state"] == CLEAR, series_state(_ny, _D(2027, 1, 2), 8.0, 63, "VUAG.L"))
+    ok("MUST-FIRE ISA-1096: a real fall still restricts across the holiday",
+       series_state(path(_D(2026, 12, 31), 91.0), _D(2027, 1, 2), 8.0, 63, "VUAG.L")["state"] == ACTIVE)
+    ok("NEGATIVE CONTROL ISA-1096: a missed session beside the holiday (30-Dec close on 02-Jan) stays UNKNOWN",
+       series_state(path(_D(2026, 12, 30), 95.0), _D(2027, 1, 2), 8.0, 63, "VUAG.L")["state"] == UNKNOWN)
+    ok("NEGATIVE CONTROL ISA-1096: a US holiday does not excuse a London series, nor an unknown venue",
+       last_completed_session(_D(2026, 11, 27), "VUAG.L") == _D(2026, 11, 26) and last_completed_session(_D(2026, 11, 27), "AAXJ") == _D(2026, 11, 25)
+       and last_completed_session(_D(2027, 1, 2), "SAP.DE") == _D(2027, 1, 1) and last_completed_session(_D(2027, 1, 2)) == _D(2027, 1, 1))
+    _u = dt.timezone.utc; _nan = float("nan"); _f = _D(2026, 12, 18)
+    _meta = {"regularMarketPrice": 110.68, "regularMarketTime": dt.datetime(2026, 12, 18, 16, 35, 11, tzinfo=_u),
+             "currentTradingPeriod": {"regular": {"end": dt.datetime(2026, 12, 18, 16, 30, tzinfo=_u)}}}
+    _rows = [(_D(2026, 12, 17), 108.7), (_f, _nan)]
+    ok("MUST-FIRE ISA-1096: the blank 18-Dec bar is completed with the official 16:35 close", complete_last_bar(_rows, _meta)[-1] == (_f, 110.68))
+    ok("NEGATIVE CONTROL ISA-1096: an intraday trade, another day's trade, a unit break or no metadata completes nothing",
+       all(complete_last_bar(_rows, m) == _rows[:1] for m in (
+           dict(_meta, regularMarketTime=dt.datetime(2026, 12, 18, 12, 0, tzinfo=_u)), dict(_meta, regularMarketTime=dt.datetime(2026, 12, 17, 16, 35, tzinfo=_u)),
+           dict(_meta, regularMarketPrice=11068.0), {}, None)))
+    ok("NEGATIVE CONTROL ISA-1096: a complete last bar is never replaced", complete_last_bar([(_f, 109.0)], _meta) == [(_f, 109.0)])
     tmp = tempfile.mkdtemp(prefix="sos_selftest_")
     try:
         data = {"VUAG.L": path(fri, 95.0), "VJPN.L": path(fri, 88.0), "FTAL.L": path(fri, 96.0)}

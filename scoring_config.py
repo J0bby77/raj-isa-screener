@@ -987,6 +987,11 @@ SEMIS_WATCH_PCT = 18.0   # report-only WATCH marker; hard cap is a Raj decision 
 # in which GOOGM, SMCIP and NOVTU were all independently rankable.
 LISTING_POLICY_ACTIVE = True
 
+# ── ISA-1091 (P10an R25, 19-Dec-2026): a statement column holding less than this share of the next column's rows is a
+# provider SKELETON (headline figures only), not a fiscal period a level or ratio can be read on. MEASURED, not tuned: on 258
+# rankable SP500 names skeletons hold 0.10-0.19 and complete columns 0.79-1.18; any value in (0.19, 0.79) gives the same result.
+STMT_SKELETON_MAX_FILL = 0.5
+
 # ── ISA-0619 (24-Sep-2026): SCORING-DEFINITION IDENTITY — THE REGISTRY (one home) ─────────────
 # score_definition.current_identity() hashes the NORMALISED AST of the scoring call graph
 # (screener_core + source_score roots) and the scoring_config constants that graph references.
@@ -996,7 +1001,10 @@ LISTING_POLICY_ACTIVE = True
 # declaration with a reason) - never by inference. Not referenced by any scoring function, so this
 # block does not move the identity it records.
 SCORE_DEFINITIONS = {
-    "f534a669ee374cba": {"id": "SD-2026-12-14", "status": "CURRENT", "since": "2026-12-14",
+    "430603b779a92fec": {"id": "SD-2026-12-19", "status": "CURRENT", "since": "2026-12-19",
+                         "basis": "P10an R25 (ISA-1091 / ISA-1092): (a) a level or ratio is read on the latest COMPLETE statement period - a provider skeleton column (headline revenue / EPS only, < STMT_SKELETON_MAX_FILL of the next column's rows) is skipped, and margins divide by the revenue of the same period; (b) the quarterly margin trajectory pairs revenue and operating income by DATE; (c) the val-hist 3yr average is the latest three years, not the oldest three. MEASURED 19-Dec-2026 on identical frozen inputs for 325 SP500 names (_P10_work/p10an/evidence): (a)+(b) restore 13 names the gates had lost (AVGO KEYS AMAT ADI CIEN NDSN ...) and move the Source Score of 22 of 309 (max 13.8, NVDA 59.8 -> 73.6); (c) moves 78 of 322 (max 6.3, mean abs 0.35), no SUMMARY-floor crossing. NOT declared compatible with SD-2026-12-14: scores differ",
+                         "compatible_with": []},
+    "f534a669ee374cba": {"id": "SD-2026-12-14", "status": "HISTORICAL", "since": "2026-12-14", "until": "2026-12-19",
                          "basis": "P10aj R21 (ISA-1069 B, Raj 10-Dec; ISA-0987): the scored row (score_part_b) additionally CAPTURES the provider dividend yield (dividend_yield_pct, percent, unit-guarded, typed dividend_yield_status) and the scored listing's venue (scoring_venue_exchange / scoring_venue_status, ISA-0588 shape). Neither is scored. MEASURED 14-Dec-2026: identical provider inputs for 12 live names (VZ GSK.L NESN.SW AAPL CRWD MU SGE.L VOW3.DE ZBH ROG.SW BME.L ACN) through _score_ticker under SD-2026-12-13 (LIVE bytes) and this definition: 2520 scored values identical (1013 non-null), 0 differences; only the new capture fields are added (_P10_work/p10aj/sd_measure_*_14Dec2026.json). Declared compatible with SD-2026-12-13 on that measurement",
                          "compatible_with": ["600f7d5279d8fb07"]},
     "600f7d5279d8fb07": {"id": "SD-2026-12-13", "status": "HISTORICAL", "since": "2026-12-13", "until": "2026-12-13",

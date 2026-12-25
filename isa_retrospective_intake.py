@@ -365,6 +365,9 @@ def _prior_sightings(obs_id: str, run_label: str | None) -> list:
     return sorted(runs)
 
 
+PARTIAL_OVERLAY = re.compile(r"\bpartial overlays?\b|\boverlay coverage partial\b", re.I)          # ISA-1095
+
+
 def promotion_decision(finding: dict, *, run_label: str | None = None, sightings=None) -> dict:
     """THE R7.7 promotion decision for one retrospective finding (ISA-0764).
 
@@ -399,6 +402,11 @@ def promotion_decision(finding: dict, *, run_label: str | None = None, sightings
                 "reason": "Work was requested or will be undertaken: an item is required BEFORE work (R7.7)."}
     if sev in ("CRITICAL", "HIGH"):
         return {**out, "registrable": True, "rule": "AR-1-severity", "reason": _ALWAYS[0][2]}
+    if sev == "LOW" and not (set(esc) - {"recurrence"}) and PARTIAL_OVERLAY.search(title) and not re.search(
+            r"\b(fail\w*|error\w*|no overlay|missing)\b", title, re.I):
+        return {**out, "registrable": False, "rule": "NR-6-typed-partial-overlay",
+                "reason": "Every such row names the overlay that could not be computed (loss-making years, too few analysts); the "
+                          "OVERLAY_COVERAGE contract fails the screen when coverage itself is short (ISA-1095)."}
     if esc:
         return {**out, "registrable": True, "rule": "P-3-escalation",
                 "reason": "Escalation condition(s): %s." % ", ".join(esc)}
@@ -706,6 +714,27 @@ def defect_key(raw) -> str | None:
     return k or None
 
 
+def fixture_defect_key(title: str, detail: str = "") -> str | None:
+    """ISA-1095 (P10an R25): the deterministic key of an X-A2 replay failure - the check plus the ISA rule it cites. Three runs
+    typed three different free-text keys for one standing defect (12-, 18-, 19-Dec), so ISA-0958 recognised none of them."""
+    txt = "%s %s" % (title or "", detail or "")
+    if not re.search(r"\bX-A2\b", txt, re.I):
+        return None
+    m = re.search(r"\bISA-(\d{4})\b", txt)
+    return defect_key("fixture:X-A2:isa-" + m.group(1)) if m else None
+
+
+def same_finding(a: str, b: str) -> bool:
+    """ISA-1095: two wordings of ONE finding of the SAME run - identical numbers and >= 80% shared words. Different counts,
+    tickers or subjects are different findings."""
+    def _parts(t):
+        t = re.sub(r"^\[[^\]]*\]\s*", "", _clean(t or "")).lower()
+        t = re.sub(r"^(critical|high|medium|low)\b[\s:\-\u2013\u2014]*", "", t)
+        return sorted(re.findall(r"\d+(?:\.\d+)?", t)), set(re.findall(r"[a-z_][a-z_]+", t))
+    (na, wa), (nb, wb) = _parts(a), _parts(b)
+    return bool(wa and wb) and na == nb and len(wa & wb) / float(len(wa | wb)) >= 0.8
+
+
 def defect_key_owner(key: str, items=None):
     """ISA-0958: the item that owns DEFECTKEY:<key> - the latest NON-closed one if any (a live owner), else the latest
     closed one (a regression of it). -> (item, is_live) or (None, False)."""
@@ -746,6 +775,7 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
     _all_items = R.read_all()
     existing = {a for it in _all_items for a in it.get("aliases", [])}
     written, informational, ledger = [], [], []
+    _prev_led = list(((load_log().get("runs") or {}).get(run_label) or {}).get("findings_ledger") or [])      # ISA-1095
     for i, f in enumerate(findings, 1):
         title = _clean(f.get("title", ""))
         if len(title) < 8:
@@ -766,7 +796,17 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
         # ⚑ ISA-0958: a STANDING defect found again by a later run is a RECURRENCE of its live owner, not a new item
         _dk = defect_key(f.get("defect_key"))
         _dk_owner, _dk_live = defect_key_owner(_dk, _all_items) if _dk else (None, False)
+        _fk = fixture_defect_key(title, f.get("detail") or "")           # ISA-1095: the cited rule outranks a typed key
+        if _fk and not _dk_live:
+            _dk = _fk
+            _dk_owner, _dk_live = defect_key_owner(_dk, _all_items)
         row["defect_key"] = _dk
+        _twin = next((x for x in _prev_led if x.get("disposition") == "PROMOTED" and x.get("isa_id")
+                      and same_finding(x.get("title"), title)), None)
+        if _twin is not None:
+            ledger.append({**row, "disposition": "PROMOTED", "isa_id": _twin["isa_id"],
+                           "note": "same finding already promoted by an earlier capture of this run (ISA-1095)"})
+            continue
         if _dk_owner is not None and _dk_live:
             ledger.append({**row, "disposition": "RECURRENCE", "isa_id": _dk_owner.get("id"),
                            "note": "defect_key %s owned by live item %s - recorded as a recurrence, no new item"
@@ -792,10 +832,14 @@ def record_findings(run_label: str, findings: list, *, group: str = None,
                 "non-negotiable (ISA-0337). Write them now, while the run is in front of you. "
                 "'UNKNOWN at intake: <what has not been established>' is a permitted answer; "
                 "an empty field is not.")
+        _ix = i                                         # ISA-1095: a re-indexed re-capture must not collide with a used alias
+        while f"RETRO:{run_label}#{_ix}" in existing:
+            _ix += 1
+        existing.add(f"RETRO:{run_label}#{_ix}")
         crit = dec["severity"] if dec["severity"] in SEVERITIES else "MEDIUM"
         rec = {
             "title": f"[{run_label}] {title}"[:300],
-            "aliases": [f"RETRO:{run_label}#{i}", alias_h] + ([DEFECTKEY_PREFIX + _dk] if _dk else []),
+            "aliases": [f"RETRO:{run_label}#{_ix}", alias_h] + ([DEFECTKEY_PREFIX + _dk] if _dk else []),
             "record_type": f.get("kind") or ("RESEARCH" if RESEARCHY.search(title) else "DEFECT"),
             "criticality": crit,
             "state": "OPEN",
@@ -1267,6 +1311,40 @@ def selftest(verbose=True) -> int:
              "severity": "MEDIUM", "defect_key": "fixture:X-A3:other", **_cs}], group="SP500")
         ok(_k3["created"] == 1 and _k3["ledger"][0]["isa_id"] != _own,
            "ISA-0958 NEGATIVE CONTROL: a different defect_key is a new item")
+        # ── ISA-1095 (P10an R25): the three real wordings of 12/18/19-Dec, and the 19-Dec reworded re-capture ──
+        _f1 = record_findings("20261212_F250-SPI", [
+            {"title": "X-A2 golden pre-run replay FAILS: ISA-0618 says the pre-run email_data standing lines are wrongly marked ABSENT",
+             "detail": "b", "severity": "MEDIUM", "defect_key": "fixture:x-a2:isa0618-standing-lines-stale", **_cs}], group="F250-SPI")
+        _f2 = record_findings("20261218_MIDCAP400", [
+            {"title": "X-A2 golden pre-run replay FAILED at 17c: ISA-0618 capital-block notices read ABSENT while run_context is populated",
+             "detail": "b", "severity": "MEDIUM", "defect_key": "fixture:x-a2:isa-0618-capital-block-notice-stale", **_cs}], group="MIDCAP400")
+        _f3 = record_findings("20261219_SP500", [
+            {"title": "MEDIUM - X-A2 golden pre-run replay FAIL: ISA-0618 email_data says s2 Active sell-off standing line ABSENT",
+             "detail": "b", "severity": "MEDIUM", **_cs}], group="SP500")
+        ok(_f1["created"] == 1 and _f2["created"] == 0 and _f3["created"] == 0
+           and _f2["ledger"][0]["disposition"] == _f3["ledger"][0]["disposition"] == "RECURRENCE"
+           and _f3["ledger"][0]["isa_id"] == _f1["ledger"][0]["isa_id"],
+           "⚑ ISA-1095 MUST-FIRE: one X-A2 rule failure reported in three wordings is ONE item and two recurrences")
+        _f4 = record_findings("20261219_SP500", [
+            {"title": "X-A2 golden pre-run replay FAIL: ISA-0755 completion receipt absent", "detail": "b", "severity": "MEDIUM", **_cs}],
+            group="SP500")
+        ok(_f4["created"] == 1, "ISA-1095 NEGATIVE CONTROL: X-A2 failing on a DIFFERENT rule is a new item")
+        _w1 = "MEDIUM - 12 of 302 rows carry a provider fetch gap (alpha 9, beta 3 unresolved)"
+        _g1 = record_findings("20261226_STOXX600", [{"title": _w1, "detail": "b", "severity": "MEDIUM", **_cs}], group="STOXX600")
+        _g2 = record_findings("20261226_STOXX600", [
+            {"title": "a first finding that shifts the index of the other one on the re-run", "detail": "b", "severity": "MEDIUM", **_cs},
+            {"title": _w1.replace(" unresolved", ""), "detail": "b", "severity": "MEDIUM", **_cs}], group="STOXX600")
+        ok(_g1["created"] == 1 and _g2["created"] == 1 and _g2["ledger"][1]["isa_id"] == _g1["ledger"][0]["isa_id"],
+           "⚑ ISA-1095 MUST-FIRE: a re-capture that rewords and re-indexes a finding resolves to the item it already has")
+        ok(not same_finding("12 of 302 rows carry a gap in alpha", "15 of 302 rows carry a gap in alpha")
+           and not same_finding("AVGO price feed stale", "MU price feed stale on two days"),
+           "ISA-1095 NEGATIVE CONTROL: different counts or subjects are different findings")
+        _po = {"title": "LOW - 15 of 302 scored rows carry partial overlays (val_hist 13, wacc 3)", "severity": "LOW"}
+        ok(promotion_decision(_po, sightings=["20261218_MIDCAP400"])["rule"] == "NR-6-typed-partial-overlay",
+           "⚑ ISA-1095 MUST-FIRE: a LOW typed partial-overlay count is an observation, also when it recurs")
+        ok(promotion_decision({"title": "LOW - partial overlays: overlay fetch failed for 3 names", "severity": "LOW"}, sightings=[])["registrable"]
+           and promotion_decision({"title": "HIGH - partial overlays on every SUMMARY row", "severity": "HIGH"}, sightings=[])["registrable"],
+           "ISA-1095 NEGATIVE CONTROL: an overlay FAILURE, or a HIGH, still promotes")
         _closed = dict(R.get(_own)); _closed["state"] = "CLOSED_FIXED"
         _k4 = defect_key_owner("fixture:x-a2:regime-stamp_basis")
         ok(_k4[0] is not None and _k4[1] is True, "ISA-0958: the owner is found by the normalised key")

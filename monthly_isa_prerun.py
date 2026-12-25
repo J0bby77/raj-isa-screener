@@ -903,16 +903,16 @@ def refresh_counterfactual_prices(store_path, fetch_fn=None, month_str=None,
         return None
     if fetch_fn is None:
         def fetch_fn(tickers):
-            import yfinance as yf
+            from sell_off_state import yfinance_closes as _yc           # ISA-1096: the one daily-close reader (blank last bar completed)
             out = {}
             for t in tickers:
-                h = yf.Ticker(t).history(period="5d")["Close"]
+                h = _yc(t, "5d")
                 # ISA-0429: NO unit conversion here. The provider's convention is not
                 # knowable at this point and a hard-coded /100.0 silently produced a
                 # 100x error for 5+ months. The unit is reconciled below against the
                 # trade-date prices already in the store, which are the only reference
                 # the framework has that is known to be commensurable.
-                out[t] = (float(h.iloc[-1]), h.index[-1].date().isoformat())
+                out[t] = (float(h[-1][1]), h[-1][0].isoformat())
             return out
     try:
         px = fetch_fn(("VUAG.L", "IWMO.L"))

@@ -10335,3 +10335,305 @@ run_date,group,ticker,sector,er_multiple_field,er_multiple_value,er_anchor_xs,er
 20261218,MIDCAP400,FOUR,Technology,fwd_pe,6.918805,16.3747,50.6,16.3747,-67.6,True,cross_sectional,10.0,10.7,0.0,20.7,0.9,False,True,cross_sectional_primary
 20261218,MIDCAP400,MZTI,Consumer Defensive,fwd_pe,15.426829,15.4268,27.3,15.4268,-43.5,True,cross_sectional,0.0,11.1,3.9,14.9,0.9,False,False,cross_sectional_primary
 20261218,MIDCAP400,PPC,Consumer Defensive,fwd_pe,11.795833,15.4268,8.5,15.4268,81.5,True,cross_sectional,10.0,15.4,0.0,25.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,AAPL,Technology,fwd_pe,31.945704,17.2788,37.0,17.2788,-53.3,True,cross_sectional,-5.0,12.3,0.3,7.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,NVDA,Technology,fwd_pe,8.495749,17.2788,87.8,17.2788,-80.3,True,cross_sectional,10.0,41.7,0.7,52.5,0.9,True,True,cross_sectional_primary
+20261219,SP500,MSFT,Technology,fwd_pe,18.635002,17.2788,35.2,17.2788,-50.9,True,cross_sectional,0.0,20.7,0.9,21.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,AMZN,Consumer Cyclical,fwd_pe,24.185486,19.5993,39.7,19.5993,-50.6,True,cross_sectional,-5.0,13.8,0.0,8.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,GOOGL,Communication Services,fwd_pe,18.345425,16.3754,23.5,16.3754,-30.3,True,cross_sectional,-2.8,19.6,0.3,17.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,META,Communication Services,fwd_pe,20.03692,16.3754,23.7,16.3754,-30.9,True,cross_sectional,-4.8,21.0,0.3,16.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,GOOG,Communication Services,fwd_pe,18.093449,16.3754,23.7,16.3754,-30.9,True,cross_sectional,0.0,19.6,0.3,19.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,LLY,Healthcare,fwd_pe,25.731087,17.5655,58.2,17.5655,-69.8,True,cross_sectional,-5.0,35.2,0.6,30.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,TSLA,Consumer Cyclical,fwd_pe,181.39766,19.5993,127.9,19.5993,-84.7,True,cross_sectional,-5.0,24.3,0.0,19.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,MU,Technology,fwd_pe,3.913576,17.2788,37.6,17.2788,-54.0,True,cross_sectional,10.0,14.2,0.1,24.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,AMD,Technology,fwd_pe,29.071508,17.2788,100.8,17.2788,-82.9,True,cross_sectional,-5.0,45.3,0.0,40.3,0.9,True,True,cross_sectional_primary
+20261219,SP500,V,Financial Services,fwd_pe,24.970537,23.7271,33.1,23.7271,-28.3,True,cross_sectional,0.0,14.1,0.7,14.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,JNJ,Healthcare,fwd_pe,22.58605,17.5655,21.0,17.5655,-16.4,False,cross_sectional,-5.0,6.2,2.1,3.3,1.0,False,True,cross_sectional_primary
+20261219,SP500,WMT,Consumer Defensive,fwd_pe,37.741577,18.7699,45.2,18.7699,-58.5,True,cross_sectional,-5.0,11.7,0.8,7.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,MA,Financial Services,fwd_pe,28.239086,23.7271,34.7,23.7271,-31.6,True,cross_sectional,-4.2,15.6,0.6,12.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,ABBV,Healthcare,fwd_pe,17.565474,17.5655,61.5,17.5655,-71.4,True,cross_sectional,0.0,16.1,2.4,18.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,CSCO,Technology,fwd_pe,21.65026,17.2788,26.0,17.2788,-33.5,True,cross_sectional,-5.0,10.5,1.3,6.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,COST,Consumer Defensive,fwd_pe,41.533993,18.7699,44.9,18.7699,-58.2,True,cross_sectional,-5.0,10.1,0.6,5.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,PLTR,Technology,fwd_pe,79.59784,17.2788,282.1,17.2788,-93.9,True,cross_sectional,-5.0,37.5,0.0,32.5,0.9,True,True,cross_sectional_primary
+20261219,SP500,PG,Consumer Defensive,fwd_pe,23.427029,18.7699,24.8,18.7699,-24.3,False,cross_sectional,-5.0,6.3,2.5,3.9,1.0,False,True,cross_sectional_primary
+20261219,SP500,PANW,Technology,fwd_pe,98.90996,17.2788,170.4,17.2788,-89.9,True,cross_sectional,-5.0,15.1,0.0,10.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,KO,Consumer Defensive,fwd_pe,26.436855,18.7699,23.2,18.7699,-19.1,False,cross_sectional,-5.0,5.3,2.3,2.6,1.0,False,True,cross_sectional_primary
+20261219,SP500,GE,Industrials,ev_ebitda,31.145,16.8395,,16.8395,,False,cross_sectional,-5.0,14.4,0.6,10.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,MRK,Healthcare,fwd_pe,15.29074,17.5655,15.7,17.5655,11.9,False,cross_sectional,7.2,47.6,2.5,57.3,1.0,True,False,cross_sectional_primary
+20261219,SP500,HD,Consumer Cyclical,fwd_pe,21.20654,19.5993,22.9,19.5993,-14.4,False,cross_sectional,0.0,4.6,2.8,7.4,1.0,False,False,cross_sectional_primary
+20261219,SP500,UNH,Healthcare,fwd_pe,14.686622,17.5655,23.4,17.5655,-24.9,False,cross_sectional,9.4,14.2,2.7,26.2,1.0,False,False,cross_sectional_primary
+20261219,SP500,PM,Consumer Defensive,fwd_pe,20.094465,18.7699,19.3,18.7699,-2.7,False,cross_sectional,0.0,7.9,3.6,11.5,1.0,False,False,cross_sectional_primary
+20261219,SP500,RTX,Industrials,ev_ebitda,17.902,16.8395,,16.8395,,False,cross_sectional,0.0,4.8,1.5,6.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,CAT,Industrials,ev_ebitda,17.666,16.8395,,16.8395,,False,cross_sectional,0.0,18.8,1.1,19.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,AMGN,Healthcare,fwd_pe,18.884132,17.5655,22.1,17.5655,-20.5,False,cross_sectional,0.0,6.9,2.2,9.1,1.0,False,False,cross_sectional_primary
+20261219,SP500,IBM,Technology,fwd_pe,20.86009,17.2788,29.1,17.2788,-40.6,True,cross_sectional,-4.5,6.8,2.5,4.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,NFLX,Communication Services,fwd_pe,16.37538,16.3754,38.1,16.3754,-57.0,True,cross_sectional,0.0,5.1,0.0,5.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,LRCX,Technology,fwd_pe,16.21302,17.2788,29.4,17.2788,-41.2,True,cross_sectional,0.0,25.2,0.7,25.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,CRWD,Technology,fwd_pe,153.7275,17.2788,,17.2788,,False,cross_sectional,-5.0,27.7,0.0,22.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,ORCL,Technology,fwd_pe,11.098714,17.2788,38.3,17.2788,-54.9,True,cross_sectional,10.0,29.7,1.7,41.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,ANET,Technology,fwd_pe,37.29147,17.2788,41.4,17.2788,-58.3,True,cross_sectional,-5.0,33.1,0.0,28.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,LIN,Basic Materials,ev_ebitda,18.178,18.03,,18.03,,False,cross_sectional,0.0,9.2,1.3,10.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,DIS,Communication Services,fwd_pe,15.045093,16.3754,31.4,16.3754,-47.8,True,cross_sectional,0.0,12.6,1.6,14.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,GEV,Industrials,ev_ebitda,40.609,16.8395,,16.8395,,False,cross_sectional,-5.0,41.4,0.5,36.9,0.9,True,True,cross_sectional_primary
+20261219,SP500,VZ,Communication Services,fwd_pe,9.426561,16.3754,8.9,16.3754,84.0,True,cross_sectional,10.0,5.1,5.8,20.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,MCD,Consumer Cyclical,fwd_pe,20.737722,19.5993,24.6,19.5993,-20.3,False,cross_sectional,0.0,5.3,2.8,8.0,1.0,False,False,cross_sectional_primary
+20261219,SP500,KLAC,Technology,fwd_pe,21.680717,17.2788,35.2,17.2788,-50.9,True,cross_sectional,-5.0,21.9,0.6,17.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,GILD,Healthcare,fwd_pe,15.459846,17.5655,19.2,17.5655,-8.5,False,cross_sectional,6.6,49.6,2.1,58.3,1.0,True,False,cross_sectional_primary
+20261219,SP500,APH,Technology,fwd_pe,21.42287,17.2788,33.1,17.2788,-47.8,True,cross_sectional,-5.0,27.8,0.8,23.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,PEP,Consumer Defensive,fwd_pe,16.291647,18.7699,23.3,18.7699,-19.4,False,cross_sectional,7.3,1.9,4.3,13.6,1.0,False,False,cross_sectional_primary
+20261219,SP500,QCOM,Technology,fwd_pe,13.905096,17.2788,18.5,17.2788,-6.6,False,cross_sectional,10.0,25.4,2.2,37.6,1.0,False,True,cross_sectional_primary
+20261219,SP500,ABT,Healthcare,fwd_pe,17.690567,17.5655,28.7,17.5655,-38.8,True,cross_sectional,0.0,7.5,2.6,10.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,NEE,Utilities,ev_ebitda,21.915,12.8125,,12.8125,,False,cross_sectional,-5.0,8.6,3.1,6.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,T,Communication Services,fwd_pe,9.104716,16.3754,7.8,16.3754,109.9,True,cross_sectional,10.0,8.0,4.9,22.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,MRVL,Technology,fwd_pe,20.217197,17.2788,,17.2788,,False,cross_sectional,-3.8,44.3,0.1,40.6,0.9,True,False,cross_sectional_primary
+20261219,SP500,TJX,Consumer Cyclical,fwd_pe,24.570616,19.5993,30.4,19.5993,-35.5,True,cross_sectional,-5.0,9.0,1.4,5.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,ISRG,Healthcare,fwd_pe,33.48457,17.5655,72.4,17.5655,-75.7,True,cross_sectional,-5.0,10.8,0.0,5.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,STX,Technology,fwd_pe,9.55828,17.2788,44.1,17.2788,-60.8,True,cross_sectional,10.0,39.9,0.5,50.4,0.9,True,True,cross_sectional_primary
+20261219,SP500,SPGI,Financial Services,fwd_pe,22.967098,23.7271,35.5,23.7271,-33.2,True,cross_sectional,0.0,12.1,0.8,12.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,WDC,Technology,fwd_pe,9.197604,17.2788,23.6,17.2788,-26.8,True,cross_sectional,10.0,39.9,0.2,50.1,0.9,True,True,cross_sectional_primary
+20261219,SP500,VRTX,Healthcare,fwd_pe,26.367235,17.5655,29.6,17.5655,-40.7,True,cross_sectional,-5.0,9.8,0.0,4.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,ACN,Technology,fwd_pe,14.182129,17.2788,25.5,17.2788,-32.2,True,cross_sectional,10.0,8.8,3.1,21.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,CRM,Technology,fwd_pe,9.790545,17.2788,59.8,17.2788,-71.1,True,cross_sectional,10.0,-6.9,1.1,4.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,ETN,Industrials,ev_ebitda,21.313,16.8395,,16.8395,,False,cross_sectional,-5.0,18.7,1.3,15.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,APP,Communication Services,fwd_pe,23.431631,16.3754,69.1,16.3754,-76.3,True,cross_sectional,-5.0,18.8,0.0,13.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,ADP,Technology,fwd_pe,23.000134,17.2788,27.4,17.2788,-36.9,True,cross_sectional,-5.0,9.4,2.5,6.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,UBER,Technology,fwd_pe,13.620883,17.2788,17.3,17.2788,-0.1,False,cross_sectional,10.0,28.2,0.0,38.2,1.0,False,True,cross_sectional_primary
+20261219,SP500,BA,Industrials,ev_ebitda,,16.8395,,16.8395,,False,UNMEASURED,,47.3,0.0,47.3,0.7,True,False,cross_sectional_primary
+20261219,SP500,MCK,Healthcare,fwd_pe,20.149847,17.5655,26.4,17.5655,-33.5,True,cross_sectional,-3.3,14.0,0.4,11.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,LMT,Industrials,ev_ebitda,15.562,16.8395,,16.8395,,False,cross_sectional,0.0,8.6,2.5,11.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,SBUX,Consumer Cyclical,fwd_pe,28.140594,19.5993,36.8,19.5993,-46.7,True,cross_sectional,-5.0,16.3,2.5,13.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,PH,Industrials,ev_ebitda,22.696,16.8395,,16.8395,,False,cross_sectional,-5.0,11.4,0.9,7.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,MDT,Healthcare,fwd_pe,14.768772,17.5655,26.4,17.5655,-33.5,True,cross_sectional,9.1,5.9,3.1,18.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,SNDK,Technology,fwd_pe,2.614005,17.2788,,17.2788,,False,cross_sectional,10.0,24.3,0.0,34.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,FTNT,Technology,fwd_pe,48.6299,17.2788,40.7,17.2788,-57.5,True,cross_sectional,-5.0,9.5,0.0,4.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,BMY,Healthcare,fwd_pe,8.213633,17.5655,14.9,17.5655,17.9,False,cross_sectional,10.0,3.4,4.7,18.1,1.0,False,True,cross_sectional_primary
+20261219,SP500,CME,Financial Services,fwd_pe,23.581223,23.7271,22.0,23.7271,7.9,False,cross_sectional,0.0,6.7,1.7,8.4,1.0,False,False,cross_sectional_primary
+20261219,SP500,DELL,Technology,fwd_pe,10.141692,17.2788,23.2,17.2788,-25.5,True,cross_sectional,10.0,16.9,0.7,27.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,SO,Utilities,ev_ebitda,12.451,12.8125,,12.8125,,False,cross_sectional,0.0,5.5,3.3,8.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,SYK,Healthcare,fwd_pe,17.838734,17.5655,39.9,17.5655,-56.0,True,cross_sectional,0.0,9.7,1.3,11.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,REGN,Healthcare,fwd_pe,14.1282015,17.5655,18.6,17.5655,-5.6,False,cross_sectional,10.0,5.8,0.4,16.2,1.0,False,True,cross_sectional_primary
+20261219,SP500,CVS,Healthcare,fwd_pe,9.056729,17.5655,18.0,17.5655,-2.4,False,cross_sectional,10.0,5.3,3.4,18.7,1.0,False,True,cross_sectional_primary
+20261219,SP500,PWR,Industrials,ev_ebitda,27.944,16.8395,,16.8395,,False,cross_sectional,-5.0,19.4,0.1,14.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,DUK,Utilities,ev_ebitda,11.594,12.8125,,12.8125,,False,cross_sectional,5.1,6.2,3.5,14.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,ICE,Financial Services,fwd_pe,19.736025,23.7271,29.8,23.7271,-20.4,False,cross_sectional,9.6,9.0,1.2,19.8,1.0,False,False,cross_sectional_primary
+20261219,SP500,HWM,Industrials,ev_ebitda,32.615,16.8395,,16.8395,,False,cross_sectional,-5.0,20.7,0.2,15.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,MSI,Technology,fwd_pe,28.56295,17.2788,30.7,17.2788,-43.7,True,cross_sectional,-5.0,8.8,1.0,4.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,GD,Industrials,ev_ebitda,15.217,16.8395,,16.8395,,False,cross_sectional,5.2,9.2,1.8,16.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,CMCSA,Communication Services,fwd_pe,7.5339055,16.3754,8.8,16.3754,86.1,True,cross_sectional,10.0,1.1,5.2,16.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,GLW,Technology,fwd_pe,24.5254,17.2788,45.0,17.2788,-61.6,True,cross_sectional,-5.0,31.2,1.0,27.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,CDNS,Technology,fwd_pe,32.897278,17.2788,72.9,17.2788,-76.3,True,cross_sectional,-5.0,17.1,0.0,12.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,EMR,Industrials,ev_ebitda,16.47,16.8395,,16.8395,,False,cross_sectional,0.0,10.2,1.5,11.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,CEG,Utilities,ev_ebitda,12.592,12.8125,,12.8125,,False,cross_sectional,0.0,5.6,0.6,6.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,WM,Industrials,ev_ebitda,14.852,16.8395,,16.8395,,False,cross_sectional,6.5,10.4,1.6,18.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,WMB,Energy,ev_ebitda,18.218,10.36,,10.36,,False,cross_sectional,-5.0,5.4,3.0,3.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,TT,Industrials,ev_ebitda,19.921,16.8395,,16.8395,,False,cross_sectional,-4.0,16.2,1.1,13.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,MAR,Consumer Cyclical,fwd_pe,29.76068,19.5993,26.8,19.5993,-26.9,True,cross_sectional,-5.0,11.9,0.7,7.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,JCI,Industrials,ev_ebitda,21.183,16.8395,,16.8395,,False,cross_sectional,-5.0,17.4,1.1,13.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,NOW,Technology,fwd_pe,16.607054,17.2788,123.2,17.2788,-86.0,True,cross_sectional,0.0,20.9,0.0,20.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,ADBE,Technology,fwd_pe,6.657523,17.2788,34.7,17.2788,-50.2,True,cross_sectional,10.0,9.9,0.0,19.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,MDLZ,Consumer Defensive,fwd_pe,18.76989,18.7699,23.3,18.7699,-19.4,False,cross_sectional,0.0,10.2,3.3,13.5,1.0,False,False,cross_sectional_primary
+20261219,SP500,HLT,Consumer Cyclical,fwd_pe,33.544178,19.5993,40.7,19.5993,-51.8,True,cross_sectional,-5.0,14.2,0.2,9.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,CTAS,Industrials,ev_ebitda,29.582,16.8395,,16.8395,,False,cross_sectional,-5.0,11.4,0.9,7.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,SHW,Basic Materials,ev_ebitda,20.173,18.03,,18.03,,False,cross_sectional,-2.7,9.2,0.9,7.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,ABNB,Consumer Cyclical,fwd_pe,29.049513,19.5993,31.2,19.5993,-37.2,True,cross_sectional,-5.0,13.7,0.0,8.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,RCL,Consumer Cyclical,fwd_pe,15.819834,19.5993,18.4,19.5993,6.5,False,cross_sectional,10.0,14.6,1.9,26.6,1.0,False,True,cross_sectional_primary
+20261219,SP500,MPWR,Technology,fwd_pe,32.96301,17.2788,52.2,17.2788,-66.9,True,cross_sectional,-5.0,39.7,0.5,35.2,0.9,True,True,cross_sectional_primary
+20261219,SP500,TMUS,Communication Services,fwd_pe,11.587273,16.3754,22.1,16.3754,-25.9,True,cross_sectional,10.0,15.9,3.0,28.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,ECL,Basic Materials,ev_ebitda,22.869,18.03,,18.03,,False,cross_sectional,-5.0,15.4,1.1,11.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,CL,Consumer Defensive,fwd_pe,23.29109,18.7699,28.3,18.7699,-33.7,True,cross_sectional,-5.0,4.2,2.2,1.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,INTU,Technology,fwd_pe,10.723762,17.2788,53.4,17.2788,-67.6,True,cross_sectional,10.0,12.9,2.0,24.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,VRT,Industrials,ev_ebitda,23.055,16.8395,,16.8395,,False,cross_sectional,-5.0,32.9,0.1,28.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,GM,Consumer Cyclical,fwd_pe,5.716596,19.5993,6.8,19.5993,188.2,True,cross_sectional,10.0,10.9,0.9,21.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,NOC,Industrials,ev_ebitda,12.759,16.8395,,16.8395,,False,cross_sectional,10.0,0.6,1.8,12.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,HCA,Healthcare,fwd_pe,15.691027,17.5655,13.8,17.5655,27.3,True,cross_sectional,5.8,3.9,0.7,10.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,ORLY,Consumer Cyclical,fwd_pe,23.51815,19.5993,27.2,19.5993,-27.9,True,cross_sectional,-4.4,10.6,0.0,6.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,ITW,Industrials,ev_ebitda,17.726,16.8395,,16.8395,,False,cross_sectional,0.0,7.3,2.5,9.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,HON,Industrials,ev_ebitda,9.258,16.8395,,16.8395,,False,cross_sectional,10.0,17.3,1.3,28.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,MCO,Financial Services,fwd_pe,25.36706,23.7271,39.2,23.7271,-39.5,True,cross_sectional,0.0,10.9,0.9,11.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,TDG,Industrials,ev_ebitda,19.022,16.8395,,16.8395,,False,cross_sectional,-3.0,16.7,0.0,13.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,DDOG,Technology,fwd_pe,63.58528,17.2788,438.7,17.2788,-96.1,True,cross_sectional,-5.0,16.4,0.0,11.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,AEP,Utilities,ev_ebitda,13.033,12.8125,,12.8125,,False,cross_sectional,0.0,6.1,3.1,9.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,CI,Healthcare,fwd_pe,7.6600585,17.5655,15.4,17.5655,14.1,False,cross_sectional,10.0,8.4,2.5,20.9,1.0,False,True,cross_sectional_primary
+20261219,SP500,URI,Industrials,ev_ebitda,16.674,16.8395,,16.8395,,False,cross_sectional,0.0,18.7,0.7,19.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,FDX,Industrials,ev_ebitda,7.867,16.8395,,16.8395,,False,cross_sectional,10.0,14.3,1.6,25.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,BSX,Healthcare,fwd_pe,14.372522,17.5655,62.8,17.5655,-72.0,True,cross_sectional,10.0,-1.2,0.0,8.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,SLB,Energy,ev_ebitda,10.36,10.36,,10.36,,False,cross_sectional,0.0,24.6,2.7,27.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,APD,Basic Materials,ev_ebitda,18.03,18.03,,18.03,,False,cross_sectional,0.0,8.1,2.5,10.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,DASH,Consumer Cyclical,fwd_pe,22.50964,19.5993,342.4,19.5993,-94.3,True,cross_sectional,-3.3,28.0,0.0,24.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,ROST,Consumer Cyclical,fwd_pe,22.123446,19.5993,29.2,19.5993,-32.9,True,cross_sectional,-2.9,8.8,0.9,6.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,MNST,Consumer Defensive,fwd_pe,34.14232,18.7699,38.8,18.7699,-51.6,True,cross_sectional,-5.0,13.2,0.0,8.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,BE,Industrials,ev_ebitda,,16.8395,,16.8395,,False,UNMEASURED,,40.6,0.0,40.6,0.7,True,False,cross_sectional_primary
+20261219,SP500,LITE,Technology,fwd_pe,17.210169,17.2788,,17.2788,,False,cross_sectional,0.0,39.8,0.0,39.8,0.9,True,False,cross_sectional_primary
+20261219,SP500,EW,Healthcare,fwd_pe,31.112196,17.5655,31.6,17.5655,-44.4,True,cross_sectional,-5.0,12.9,0.0,7.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,CAH,Healthcare,fwd_pe,18.571196,17.5655,35.3,17.5655,-50.2,True,cross_sectional,0.0,11.2,0.8,12.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,GWW,Industrials,ev_ebitda,20.768,16.8395,,16.8395,,False,cross_sectional,-5.0,9.5,0.7,5.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,TEL,Technology,fwd_pe,14.118861,17.2788,20.7,17.2788,-16.5,False,cross_sectional,10.0,11.6,1.5,23.0,1.0,False,True,cross_sectional_primary
+20261219,SP500,CMI,Industrials,ev_ebitda,12.003,16.8395,,16.8395,,False,cross_sectional,10.0,16.6,2.0,28.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,FAST,Industrials,ev_ebitda,29.393,16.8395,,16.8395,,False,cross_sectional,-5.0,11.0,2.0,8.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,HOOD,Financial Services,fwd_pe,22.387306,23.7271,39.5,23.7271,-39.9,True,cross_sectional,0.0,30.4,0.0,30.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,D,Utilities,ev_ebitda,13.352,12.8125,,12.8125,,False,cross_sectional,0.0,5.7,4.1,9.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,CRH,Basic Materials,ev_ebitda,9.657,18.03,,18.03,,False,cross_sectional,10.0,8.6,1.8,20.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,COHR,Technology,fwd_pe,18.57978,17.2788,,17.2788,,False,cross_sectional,0.0,38.0,0.0,38.0,0.9,True,False,cross_sectional_primary
+20261219,SP500,OKE,Energy,ev_ebitda,12.218,10.36,,10.36,,False,cross_sectional,-4.0,-0.4,4.8,0.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,CVNA,Consumer Cyclical,fwd_pe,37.053062,19.5993,65.2,19.5993,-69.9,True,cross_sectional,-5.0,34.2,0.0,29.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,IDXX,Healthcare,fwd_pe,42.10127,17.5655,51.1,17.5655,-65.6,True,cross_sectional,-5.0,12.3,0.0,7.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,AME,Industrials,ev_ebitda,23.492,16.8395,,16.8395,,False,cross_sectional,-5.0,12.9,0.6,8.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,HONA,Industrials,ev_ebitda,16.205,16.8395,,16.8395,,False,cross_sectional,0.0,8.4,0.9,9.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,A,Healthcare,fwd_pe,24.477379,17.5655,31.2,17.5655,-43.7,True,cross_sectional,-5.0,11.0,0.6,6.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,NDAQ,Financial Services,fwd_pe,23.727146,23.7271,28.7,23.7271,-17.3,False,cross_sectional,0.0,14.2,1.1,15.2,1.0,False,False,cross_sectional_primary
+20261219,SP500,AZO,Consumer Cyclical,fwd_pe,15.5280285,19.5993,20.4,19.5993,-3.9,False,cross_sectional,10.0,13.3,0.0,23.3,1.0,False,True,cross_sectional_primary
+20261219,SP500,LHX,Industrials,ev_ebitda,13.941,16.8395,,16.8395,,False,cross_sectional,9.9,10.7,1.9,22.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,WAB,Industrials,ev_ebitda,19.433,16.8395,,16.8395,,False,cross_sectional,-3.5,14.6,0.4,11.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,WAT,Healthcare,fwd_pe,29.28001,17.5655,32.5,17.5655,-46.0,True,cross_sectional,-5.0,12.6,0.0,7.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,DAL,Industrials,ev_ebitda,9.268,16.8395,,16.8395,,False,cross_sectional,10.0,33.5,1.1,44.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,RSG,Industrials,ev_ebitda,16.388,16.8395,,16.8395,,False,cross_sectional,0.0,10.0,1.1,11.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,KDP,Consumer Defensive,fwd_pe,13.294658,18.7699,24.2,18.7699,-22.4,False,cross_sectional,10.0,9.3,2.8,22.1,1.0,False,True,cross_sectional_primary
+20261219,SP500,PYPL,Financial Services,fwd_pe,9.378689,23.7271,18.4,23.7271,29.0,True,cross_sectional,10.0,5.7,1.0,16.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,FERG,Industrials,ev_ebitda,17.005,16.8395,,16.8395,,False,cross_sectional,0.0,10.0,1.5,11.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,ADSK,Technology,fwd_pe,15.615372,17.2788,59.9,17.2788,-71.2,True,cross_sectional,5.2,11.4,0.0,16.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,MSCI,Financial Services,fwd_pe,28.366537,23.7271,39.1,23.7271,-39.3,True,cross_sectional,-4.3,13.8,1.3,10.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,F,Consumer Cyclical,fwd_pe,6.408351,19.5993,7.7,19.5993,154.5,True,cross_sectional,10.0,-1.7,5.2,13.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,BKR,Energy,ev_ebitda,11.99,10.36,,10.36,,False,cross_sectional,-3.5,12.6,2.0,11.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,GRMN,Technology,fwd_pe,23.947239,17.2788,20.6,17.2788,-16.1,False,cross_sectional,-5.0,6.3,1.5,2.8,1.0,False,True,cross_sectional_primary
+20261219,SP500,YUM,Consumer Cyclical,fwd_pe,24.668577,19.5993,25.2,19.5993,-22.2,False,cross_sectional,-5.0,5.0,1.8,1.8,1.0,False,True,cross_sectional_primary
+20261219,SP500,EXC,Utilities,ev_ebitda,11.602,12.8125,,12.8125,,False,cross_sectional,5.1,5.4,3.9,14.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,IQV,Healthcare,fwd_pe,19.042324,17.5655,30.2,17.5655,-41.8,True,cross_sectional,0.0,9.0,0.0,9.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,ROP,Technology,fwd_pe,18.531994,17.2788,33.4,17.2788,-48.3,True,cross_sectional,0.0,9.8,0.9,10.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,CMG,Consumer Cyclical,fwd_pe,26.927628,19.5993,46.6,19.5993,-57.9,True,cross_sectional,-5.0,21.0,0.0,16.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,VST,Utilities,ev_ebitda,8.791,12.8125,,12.8125,,False,cross_sectional,10.0,10.8,0.7,21.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,FIX,Industrials,ev_ebitda,17.9,16.8395,,16.8395,,False,cross_sectional,0.0,29.7,0.3,30.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,P,Technology,fwd_pe,31.154074,17.2788,229.6,17.2788,-92.5,True,cross_sectional,-5.0,35.8,0.0,30.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,ED,Utilities,ev_ebitda,11.185,12.8125,,12.8125,,False,cross_sectional,7.0,6.4,3.1,16.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,WEC,Utilities,ev_ebitda,14.996,12.8125,,12.8125,,False,cross_sectional,-3.8,7.5,3.6,7.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,SYY,Consumer Defensive,fwd_pe,14.574008,18.7699,19.5,18.7699,-3.7,False,cross_sectional,10.0,13.7,2.9,26.5,1.0,False,True,cross_sectional_primary
+20261219,SP500,IBKR,Financial Services,fwd_pe,24.834883,23.7271,22.0,23.7271,7.9,False,cross_sectional,0.0,21.3,0.8,22.1,1.0,False,False,cross_sectional_primary
+20261219,SP500,PEG,Utilities,ev_ebitda,14.47,12.8125,,12.8125,,False,cross_sectional,-3.0,6.1,3.7,6.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,TTWO,Communication Services,fwd_pe,20.110508,16.3754,,16.3754,,False,cross_sectional,-4.9,25.3,0.0,20.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,VMC,Basic Materials,ev_ebitda,17.685,18.03,,18.03,,False,cross_sectional,0.0,14.5,0.8,15.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,OKTA,Technology,fwd_pe,50.25906,17.2788,806.0,17.2788,-97.9,True,cross_sectional,-5.0,11.8,0.0,6.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,GEHC,Healthcare,fwd_pe,14.1791315,17.5655,18.0,17.5655,-2.4,False,cross_sectional,10.0,9.4,0.2,19.6,1.0,False,True,cross_sectional_primary
+20261219,SP500,PAYX,Technology,fwd_pe,17.204561,17.2788,24.1,17.2788,-28.3,True,cross_sectional,0.0,7.2,4.4,11.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,UAL,Industrials,ev_ebitda,7.717,16.8395,,16.8395,,False,cross_sectional,10.0,42.2,0.0,52.2,0.9,True,True,cross_sectional_primary
+20261219,SP500,RMD,Healthcare,fwd_pe,18.179472,17.5655,26.2,17.5655,-33.0,True,cross_sectional,0.0,9.1,1.1,10.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,FANG,Energy,ev_ebitda,5.185,10.36,,10.36,,False,cross_sectional,10.0,-11.2,2.8,1.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,AXON,Industrials,ev_ebitda,,16.8395,,16.8395,,False,UNMEASURED,,29.2,0.0,29.2,0.7,False,False,cross_sectional_primary
+20261219,SP500,MTD,Healthcare,fwd_pe,31.325651,17.5655,33.5,17.5655,-47.6,True,cross_sectional,-5.0,11.3,0.0,6.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,WDAY,Technology,fwd_pe,12.466185,17.2788,63.3,17.2788,-72.7,True,cross_sectional,10.0,17.9,0.0,27.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,PCG,Utilities,ev_ebitda,9.254,12.8125,,12.8125,,False,cross_sectional,10.0,9.3,2.0,21.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,ZTS,Healthcare,fwd_pe,12.780535,17.5655,29.9,17.5655,-41.3,True,cross_sectional,10.0,-0.7,2.8,12.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,JBL,Technology,fwd_pe,11.281521,17.2788,26.6,17.2788,-35.0,True,cross_sectional,10.0,25.0,0.1,35.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,DG,Consumer Defensive,fwd_pe,16.793303,18.7699,16.5,18.7699,13.8,False,cross_sectional,5.7,5.7,1.7,13.1,1.0,False,False,cross_sectional_primary
+20261219,SP500,LH,Healthcare,fwd_pe,19.408278,17.5655,24.6,17.5655,-28.6,True,cross_sectional,0.0,5.9,0.8,6.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,CNC,Healthcare,fwd_pe,11.192288,17.5655,15.5,17.5655,13.3,False,cross_sectional,10.0,5.2,0.0,15.2,1.0,False,True,cross_sectional_primary
+20261219,SP500,TDY,Technology,fwd_pe,24.024494,17.2788,25.6,17.2788,-32.5,True,cross_sectional,-5.0,8.6,0.0,3.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,AWK,Utilities,ev_ebitda,15.816,12.8125,,12.8125,,False,cross_sectional,-5.0,8.3,2.3,5.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,CPAY,Technology,fwd_pe,14.77761,17.2788,20.7,17.2788,-16.5,False,cross_sectional,8.1,14.0,0.0,22.1,1.0,False,False,cross_sectional_primary
+20261219,SP500,EME,Industrials,ev_ebitda,13.744,16.8395,,16.8395,,False,cross_sectional,10.0,17.5,0.2,27.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,DXCM,Healthcare,fwd_pe,25.200184,17.5655,74.7,17.5655,-76.5,True,cross_sectional,-5.0,16.3,0.0,11.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,LYV,Communication Services,fwd_pe,100.533875,16.3754,68.5,16.3754,-76.1,True,cross_sectional,-5.0,49.1,0.0,44.1,0.9,True,True,cross_sectional_primary
+20261219,SP500,DGX,Healthcare,fwd_pe,22.64587,17.5655,18.5,17.5655,-5.1,False,cross_sectional,-5.0,6.1,1.3,2.3,1.0,False,True,cross_sectional_primary
+20261219,SP500,AEE,Utilities,ev_ebitda,13.033,12.8125,,12.8125,,False,cross_sectional,0.0,7.2,2.8,10.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,EQT,Energy,ev_ebitda,5.773,10.36,,10.36,,False,cross_sectional,10.0,-16.1,1.5,-4.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,IR,Industrials,ev_ebitda,17.701,16.8395,,16.8395,,False,cross_sectional,0.0,8.0,0.1,8.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,DLTR,Consumer Defensive,fwd_pe,18.910961,18.7699,22.0,18.7699,-14.7,False,cross_sectional,0.0,-2.1,0.0,-2.1,1.0,False,False,cross_sectional_primary
+20261219,SP500,VLTO,Industrials,ev_ebitda,21.819,16.8395,,16.8395,,False,cross_sectional,-5.0,7.8,0.5,3.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,CASY,Consumer Cyclical,fwd_pe,32.419456,19.5993,33.5,19.5993,-41.5,True,cross_sectional,-5.0,9.0,0.3,4.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,ATO,Utilities,ev_ebitda,14.368,12.8125,,12.8125,,False,cross_sectional,-2.8,7.6,2.5,7.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,CPRT,Industrials,ev_ebitda,14.299,16.8395,,16.8395,,False,cross_sectional,8.5,13.9,0.0,22.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,TWLO,Technology,fwd_pe,24.597242,17.2788,,17.2788,,False,cross_sectional,-5.0,11.3,0.0,6.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,EXPE,Consumer Cyclical,fwd_pe,9.435899,19.5993,28.1,19.5993,-30.3,True,cross_sectional,10.0,16.6,0.8,27.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,VRSK,Industrials,ev_ebitda,19.924,16.8395,,16.8395,,False,cross_sectional,-4.0,13.1,1.0,10.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,ULTA,Consumer Cyclical,fwd_pe,19.599302,19.5993,22.1,19.5993,-11.3,False,cross_sectional,0.0,11.1,0.0,11.1,1.0,False,False,cross_sectional_primary
+20261219,SP500,DOV,Industrials,ev_ebitda,14.251,16.8395,,16.8395,,False,cross_sectional,8.7,10.4,1.1,20.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,VRSN,Technology,fwd_pe,30.16286,17.2788,26.3,17.2788,-34.3,True,cross_sectional,-5.0,15.0,1.0,11.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,DRI,Consumer Cyclical,fwd_pe,19.733969,19.5993,20.4,19.5993,-3.9,False,cross_sectional,0.0,10.7,2.8,13.4,1.0,False,False,cross_sectional_primary
+20261219,SP500,WST,Healthcare,fwd_pe,36.378677,17.5655,42.1,17.5655,-58.3,True,cross_sectional,-5.0,9.5,0.3,4.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,CTSH,Technology,fwd_pe,9.524767,17.2788,16.6,17.2788,4.1,False,cross_sectional,10.0,8.7,2.3,21.0,1.0,False,True,cross_sectional_primary
+20261219,SP500,OTIS,Industrials,ev_ebitda,13.64,16.8395,,16.8395,,False,cross_sectional,10.0,9.4,2.6,21.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,ES,Utilities,ev_ebitda,11.29,12.8125,,12.8125,,False,cross_sectional,6.5,5.5,4.6,16.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,CHD,Consumer Defensive,fwd_pe,27.222542,18.7699,36.5,18.7699,-48.6,True,cross_sectional,-5.0,7.5,1.1,3.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,FISV,,fwd_pe,6.1616936,18.4589,26.3,18.4589,-29.8,True,cross_sectional,10.0,9.2,0.0,19.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,CNP,Utilities,ev_ebitda,12.45,12.8125,,12.8125,,False,cross_sectional,0.0,9.2,2.5,11.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,PPG,Basic Materials,ev_ebitda,11.451,18.03,,18.03,,False,cross_sectional,10.0,7.8,2.6,20.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,FFIV,Technology,fwd_pe,23.49419,17.2788,26.6,17.2788,-35.0,True,cross_sectional,-5.0,9.8,0.0,4.8,0.9,False,True,cross_sectional_primary
+20261219,SP500,PPL,Utilities,ev_ebitda,11.689,12.8125,,12.8125,,False,cross_sectional,0.0,8.8,3.5,12.2,0.9,False,False,cross_sectional_primary
+20261219,SP500,HSY,Consumer Defensive,fwd_pe,17.86807,18.7699,22.4,18.7699,-16.2,False,cross_sectional,0.0,8.8,3.4,12.2,1.0,False,False,cross_sectional_primary
+20261219,SP500,EIX,Utilities,ev_ebitda,8.493,12.8125,,12.8125,,False,cross_sectional,10.0,6.2,5.9,22.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,STE,Healthcare,fwd_pe,19.887238,17.5655,46.7,17.5655,-62.4,True,cross_sectional,-3.0,9.2,1.1,7.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,HAL,Energy,ev_ebitda,7.421,10.36,,10.36,,False,cross_sectional,10.0,25.3,2.4,37.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,TPR,Consumer Cyclical,fwd_pe,13.087593,19.5993,17.4,19.5993,12.6,False,cross_sectional,10.0,10.6,1.6,22.1,1.0,False,True,cross_sectional_primary
+20261219,SP500,OMC,Communication Services,fwd_pe,7.877596,16.3754,11.3,16.3754,44.9,True,cross_sectional,10.0,8.4,3.7,22.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,FE,Utilities,ev_ebitda,11.181,12.8125,,12.8125,,False,cross_sectional,7.0,7.5,4.2,18.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,HUBB,Industrials,ev_ebitda,17.444,16.8395,,16.8395,,False,cross_sectional,0.0,11.9,1.4,13.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,XYL,Industrials,ev_ebitda,12.341,16.8395,,16.8395,,False,cross_sectional,10.0,6.5,1.8,18.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,BR,Technology,fwd_pe,16.343958,17.2788,33.2,17.2788,-48.0,True,cross_sectional,0.0,10.2,2.3,12.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,PHM,Consumer Cyclical,fwd_pe,12.111602,19.5993,7.9,19.5993,148.1,True,cross_sectional,10.0,1.2,0.9,12.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,PTC,Technology,fwd_pe,19.583967,17.2788,43.8,17.2788,-60.6,True,cross_sectional,-3.0,10.9,0.0,7.8,0.9,False,False,cross_sectional_primary
+20261219,SP500,COIN,Financial Services,fwd_pe,40.801834,23.7271,50.8,23.7271,-53.3,True,cross_sectional,-5.0,49.5,0.0,44.5,0.9,True,True,cross_sectional_primary
+20261219,SP500,PKG,Consumer Cyclical,fwd_pe,16.072233,19.5993,20.8,19.5993,-5.8,False,cross_sectional,10.0,30.8,2.6,43.4,1.0,False,True,cross_sectional_primary
+20261219,SP500,SN,Consumer Cyclical,fwd_pe,32.001804,19.5993,31.8,19.5993,-38.4,True,cross_sectional,-5.0,16.6,0.0,11.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,NI,Utilities,ev_ebitda,13.232,12.8125,,12.8125,,False,cross_sectional,0.0,9.5,2.8,12.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,INCY,Healthcare,fwd_pe,13.580258,17.5655,38.5,17.5655,-54.4,True,cross_sectional,10.0,46.6,0.0,56.6,0.9,True,True,cross_sectional_primary
+20261219,SP500,LUV,Industrials,ev_ebitda,8.901,16.8395,,16.8395,,False,cross_sectional,10.0,39.6,1.8,51.4,0.9,True,True,cross_sectional_primary
+20261219,SP500,ZBH,Healthcare,fwd_pe,11.583421,17.5655,24.7,17.5655,-28.9,True,cross_sectional,10.0,4.6,0.9,15.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,SW,Consumer Cyclical,fwd_pe,12.254508,19.5993,19.5,19.5993,0.5,False,cross_sectional,10.0,42.6,4.8,57.4,1.0,True,True,cross_sectional_primary
+20261219,SP500,EFX,Industrials,ev_ebitda,12.222,16.8395,,16.8395,,False,cross_sectional,10.0,11.2,1.4,22.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,CHTR,Communication Services,fwd_pe,4.0156617,16.3754,10.5,16.3754,56.0,True,cross_sectional,10.0,44.2,0.0,54.2,0.9,True,True,cross_sectional_primary
+20261219,SP500,EVRG,Utilities,ev_ebitda,11.767,12.8125,,12.8125,,False,cross_sectional,0.0,3.4,3.5,6.9,0.9,False,False,cross_sectional_primary
+20261219,SP500,EXE,Energy,ev_ebitda,3.546,10.36,,10.36,,False,cross_sectional,10.0,-16.1,2.8,-3.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,AMCR,Consumer Cyclical,fwd_pe,9.706065,19.5993,16.8,19.5993,16.7,False,cross_sectional,10.0,6.2,6.5,22.8,1.0,False,True,cross_sectional_primary
+20261219,SP500,TSCO,Consumer Cyclical,fwd_pe,17.241798,19.5993,22.5,19.5993,-12.9,False,cross_sectional,6.6,5.3,2.7,14.6,1.0,False,False,cross_sectional_primary
+20261219,SP500,LNT,Utilities,ev_ebitda,16.225,12.8125,,12.8125,,False,cross_sectional,-5.0,7.3,3.1,5.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,TSN,Consumer Defensive,fwd_pe,13.681592,18.7699,42.6,18.7699,-55.9,True,cross_sectional,10.0,27.3,3.3,40.7,0.9,False,True,cross_sectional_primary
+20261219,SP500,SNA,Industrials,ev_ebitda,12.229,16.8395,,16.8395,,False,cross_sectional,10.0,8.1,3.0,21.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,LDOS,Technology,fwd_pe,11.798962,17.2788,18.0,17.2788,-4.0,False,cross_sectional,10.0,-7.2,1.3,4.2,1.0,False,True,cross_sectional_primary
+20261219,SP500,IEX,Industrials,ev_ebitda,18.229,16.8395,,16.8395,,False,cross_sectional,0.0,10.0,1.3,11.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,GEN,Technology,fwd_pe,9.588417,17.2788,23.1,17.2788,-25.2,True,cross_sectional,10.0,12.9,1.6,24.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,CRL,Healthcare,fwd_pe,26.651575,17.5655,25.4,17.5655,-30.8,True,cross_sectional,-5.0,13.1,0.0,8.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,TPL,Energy,ev_ebitda,22.854,10.36,,10.36,,False,cross_sectional,-5.0,,0.9,,0.4,False,True,cross_sectional_primary
+20261219,SP500,AKAM,Technology,fwd_pe,17.278828,17.2788,28.8,17.2788,-40.0,True,cross_sectional,0.0,5.4,0.0,5.4,0.9,False,False,cross_sectional_primary
+20261219,SP500,GPC,Consumer Cyclical,fwd_pe,14.173001,19.5993,17.5,19.5993,12.0,False,cross_sectional,10.0,7.2,3.7,20.8,1.0,False,True,cross_sectional_primary
+20261219,SP500,FSLR,Technology,fwd_pe,6.4718122,17.2788,18.4,17.2788,-6.1,False,cross_sectional,10.0,29.2,0.0,39.2,1.0,False,True,cross_sectional_primary
+20261219,SP500,IP,Consumer Cyclical,fwd_pe,11.104762,19.5993,31.6,19.5993,-38.0,True,cross_sectional,10.0,45.6,6.3,61.9,0.9,True,True,cross_sectional_primary
+20261219,SP500,ALLE,Industrials,ev_ebitda,15.585,16.8395,,16.8395,,False,cross_sectional,0.0,11.3,1.2,12.6,0.9,False,False,cross_sectional_primary
+20261219,SP500,TYL,Technology,fwd_pe,26.24138,17.2788,88.9,17.2788,-80.6,True,cross_sectional,-5.0,18.6,0.0,13.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,RDDT,Communication Services,fwd_pe,11.85004,16.3754,,16.3754,,False,cross_sectional,10.0,17.5,0.0,27.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,RL,Consumer Cyclical,fwd_pe,18.45888,19.5993,24.6,19.5993,-20.3,False,cross_sectional,0.0,10.5,1.1,11.6,1.0,False,False,cross_sectional_primary
+20261219,SP500,BG,Consumer Defensive,fwd_pe,7.9489393,18.7699,8.6,18.7699,118.3,True,cross_sectional,10.0,15.2,3.3,28.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,FICO,Technology,fwd_pe,12.430708,17.2788,65.3,17.2788,-73.5,True,cross_sectional,10.0,15.0,0.0,25.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,TXT,Industrials,ev_ebitda,9.411,16.8395,,16.8395,,False,cross_sectional,10.0,16.1,0.1,26.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,BAX,Healthcare,fwd_pe,12.559443,17.5655,,17.5655,,False,cross_sectional,10.0,-2.7,0.2,7.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,SJM,Consumer Defensive,fwd_pe,11.410612,18.7699,,18.7699,,False,cross_sectional,10.0,-0.6,3.6,13.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,LEN,Consumer Cyclical,fwd_pe,9.0389,19.5993,9.4,19.5993,108.5,True,cross_sectional,10.0,38.2,3.0,51.2,0.9,True,True,cross_sectional_primary
+20261219,SP500,SOLV,Healthcare,fwd_pe,11.678385,17.5655,15.1,17.5655,16.3,False,cross_sectional,10.0,4.5,0.0,14.5,1.0,False,True,cross_sectional_primary
+20261219,SP500,GDDY,Technology,fwd_pe,8.722621,17.2788,25.3,17.2788,-31.7,True,cross_sectional,10.0,19.1,0.0,29.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,TKO,Communication Services,fwd_pe,48.62672,16.3754,3499.5,16.3754,-99.5,True,cross_sectional,-5.0,-9.7,1.5,-13.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,FIS,Technology,fwd_pe,4.527385,17.2788,57.6,17.2788,-70.0,True,cross_sectional,10.0,-8.8,7.3,8.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,PNW,Utilities,ev_ebitda,13.099,12.8125,,12.8125,,False,cross_sectional,0.0,11.4,3.8,15.1,0.9,False,False,cross_sectional_primary
+20261219,SP500,MKC,Consumer Defensive,fwd_pe,14.759109,18.7699,25.1,18.7699,-25.2,True,cross_sectional,10.0,3.2,4.3,17.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,DPZ,Consumer Cyclical,fwd_pe,17.868883,19.5993,24.8,19.5993,-21.0,False,cross_sectional,0.0,7.7,2.2,9.9,1.0,False,False,cross_sectional_primary
+20261219,SP500,HII,Industrials,ev_ebitda,11.844,16.8395,,16.8395,,False,cross_sectional,10.0,4.1,1.9,16.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,LII,Industrials,ev_ebitda,11.79,16.8395,,16.8395,,False,cross_sectional,10.0,7.8,1.6,19.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,ROL,Consumer Cyclical,fwd_pe,30.209297,19.5993,46.8,19.5993,-58.1,True,cross_sectional,-5.0,8.1,2.2,5.3,0.9,False,True,cross_sectional_primary
+20261219,SP500,JKHY,Technology,fwd_pe,19.079947,17.2788,30.1,17.2788,-42.6,True,cross_sectional,0.0,9.9,1.6,11.5,0.9,False,False,cross_sectional_primary
+20261219,SP500,IT,Technology,fwd_pe,10.496494,17.2788,32.1,17.2788,-46.2,True,cross_sectional,10.0,10.2,0.0,20.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,FDS,Financial Services,fwd_pe,13.925232,23.7271,27.2,23.7271,-12.8,False,cross_sectional,10.0,10.7,1.6,22.3,1.0,False,True,cross_sectional_primary
+20261219,SP500,PNR,Industrials,ev_ebitda,12.248,16.8395,,16.8395,,False,cross_sectional,10.0,12.8,1.7,24.5,0.9,False,True,cross_sectional_primary
+20261219,SP500,DECK,Consumer Cyclical,fwd_pe,9.267806,19.5993,25.6,19.5993,-23.4,False,cross_sectional,10.0,5.9,0.0,15.9,1.0,False,True,cross_sectional_primary
+20261219,SP500,PODD,Healthcare,fwd_pe,17.391787,17.5655,76.4,17.5655,-77.0,True,cross_sectional,0.0,16.7,0.0,16.7,0.9,False,False,cross_sectional_primary
+20261219,SP500,LULU,Consumer Cyclical,fwd_pe,12.075522,19.5993,22.8,19.5993,-14.0,False,cross_sectional,10.0,-16.8,0.0,-6.8,1.0,False,True,cross_sectional_primary
+20261219,SP500,UHS,Healthcare,fwd_pe,8.1884775,17.5655,12.8,17.5655,37.2,True,cross_sectional,10.0,1.7,0.4,12.1,0.9,False,True,cross_sectional_primary
+20261219,SP500,ALGN,Healthcare,fwd_pe,11.772931,17.5655,41.6,17.5655,-57.8,True,cross_sectional,10.0,10.2,0.0,20.2,0.9,False,True,cross_sectional_primary
+20261219,SP500,LVS,Consumer Cyclical,fwd_pe,11.7734995,19.5993,26.0,19.5993,-24.6,False,cross_sectional,10.0,7.6,3.4,21.0,1.0,False,True,cross_sectional_primary
+20261219,SP500,NCLH,Consumer Cyclical,fwd_pe,13.789545,19.5993,24.3,19.5993,-19.3,False,cross_sectional,10.0,-17.7,0.0,-7.7,1.0,False,True,cross_sectional_primary
+20261219,SP500,HSIC,Healthcare,fwd_pe,14.229733,17.5655,22.9,17.5655,-23.3,False,cross_sectional,10.0,9.7,0.0,19.7,1.0,False,True,cross_sectional_primary
+20261219,SP500,APTV,Consumer Cyclical,fwd_pe,6.022175,19.5993,28.1,19.5993,-30.3,True,cross_sectional,10.0,6.0,0.0,16.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,AOS,Industrials,ev_ebitda,11.017,16.8395,,16.8395,,False,cross_sectional,10.0,9.5,2.5,22.0,0.9,False,True,cross_sectional_primary
+20261219,SP500,MGM,Consumer Cyclical,fwd_pe,23.877115,19.5993,14.3,19.5993,37.1,True,cross_sectional,-4.7,-4.6,0.0,-9.3,0.9,False,False,cross_sectional_primary
+20261219,SP500,WYNN,Consumer Cyclical,fwd_pe,19.901623,19.5993,19.4,19.5993,1.0,False,cross_sectional,0.0,5.1,1.2,6.4,1.0,False,False,cross_sectional_primary
+20261219,SP500,DVA,Healthcare,fwd_pe,9.536204,17.5655,13.4,17.5655,31.1,True,cross_sectional,10.0,14.6,0.0,24.6,0.9,False,True,cross_sectional_primary
+20261219,SP500,SKYD,Communication Services,fwd_pe,147.83995,16.3754,6.9,16.3754,137.3,True,cross_sectional,-5.0,-25.0,2.4,-27.6,0.9,True,True,cross_sectional_primary
+20261219,SP500,BEP-UN.TO,Utilities,ev_ebitda,35.899,12.8125,,12.8125,,False,cross_sectional,-5.0,-14.4,4.5,-14.9,0.9,False,True,cross_sectional_primary
+20261219,SP500,CPX.TO,Utilities,ev_ebitda,18.917,12.8125,,12.8125,,False,cross_sectional,-5.0,48.5,3.4,46.9,0.9,True,True,cross_sectional_primary
+20261219,SP500,BWXT,Industrials,ev_ebitda,27.993,16.8395,,16.8395,,False,cross_sectional,-5.0,9.6,0.8,5.4,0.9,False,True,cross_sectional_primary
+20261219,SP500,POWL,Industrials,ev_ebitda,19.095,16.8395,,16.8395,,False,cross_sectional,-3.0,23.8,0.2,21.0,0.9,False,False,cross_sectional_primary
+20261219,SP500,AGX,Industrials,ev_ebitda,17.354,16.8395,,16.8395,,False,cross_sectional,0.0,6.1,0.8,6.9,0.9,False,False,cross_sectional_primary

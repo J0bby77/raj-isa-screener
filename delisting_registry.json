@@ -11,7 +11,7 @@
       "fetch_failure",
       "UNKNOWN"
     ],
-    "updated": "2026-12-18T09:11:04+00:00"
+    "updated": "2026-12-19T09:11:52+00:00"
   },
   "names": {
     "F250-SPI|AAS.L": {
@@ -13452,7 +13452,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AES"
@@ -13676,7 +13676,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "AVB"
@@ -13816,7 +13816,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "BLDR"
@@ -14151,7 +14151,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "CTVA"
@@ -14389,7 +14389,7 @@
       "reason": "fetch_failure",
       "reason_source": "self-evident: the ticker reappeared in a later run, so the absence was never a delisting",
       "returned_on": "2026-08-15",
-      "runs_missing": 7,
+      "runs_missing": 8,
       "status": "returned",
       "terminal_return_pct": null,
       "ticker": "EQR"
@@ -15045,7 +15045,7 @@
       "last_seen": "2026-10-17",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 3,
+      "runs_missing": 4,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "KVUE"
@@ -15618,7 +15618,7 @@
       "last_seen": "2026-10-02",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "PSKY"
@@ -15908,7 +15908,7 @@
       "last_seen": "2026-09-19",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "TAP"
@@ -15921,7 +15921,7 @@
       "last_seen": "2026-11-21",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 1,
+      "runs_missing": 2,
       "status": "suspected_gone",
       "terminal_return_pct": null,
       "ticker": "TECH"
@@ -16032,7 +16032,7 @@
       "last_seen": "2026-09-19",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 5,
+      "runs_missing": 6,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "TTD"
@@ -16185,7 +16185,7 @@
       "last_seen": "2026-10-02",
       "reason": "UNKNOWN",
       "reason_source": null,
-      "runs_missing": 4,
+      "runs_missing": 5,
       "status": "confirmed_gone",
       "terminal_return_pct": null,
       "ticker": "WBD"

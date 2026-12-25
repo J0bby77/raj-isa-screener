@@ -175,12 +175,22 @@ def split_retry(batch, info_map, is_retry):
     return [t for t in batch if info_map.get(t) is not None], [t for t in batch if info_map.get(t) is None]
 
 
+def split_phase3(passers, ph3, is_retry):
+    """ISA-1093 (P10an R25): (score_now, deferred) over the gate-passers of one batch. A passer whose scoring fetch failed is
+    deferred to the SAME single retry batch as an info failure (ISA-0991) - on 19-Dec one throttled batch lost 8 SP500
+    passers (CARR EBAY VEEV NTAP ...) for good. On the retry batch nothing is deferred: a second failure is final."""
+    if is_retry:
+        return list(passers), []
+    return [t for t in passers if ph3.get(t) is not None], [t for t in passers if ph3.get(t) is None]
+
+
 def technical_failure_counts(excluded, techfail, retry_q):
     """ISA-0991: the counters ALL_DONE / run_qa report - phase-3 failures AND phase-1 source failures, plus the retry."""
     tsf = {str(r.get("ticker")) for r in excluded if str(r.get("gate_code") or "") == "TECHNICAL_SOURCE_FAILURE"}
     deferred = list(dict.fromkeys(retry_q or []))
+    lost = tsf | {str(r.get("ticker")) for r in techfail}            # ISA-1093: a phase-3 loss is not a recovery
     return {"phase3_techfail": len(techfail), "technical_source_failures": len(tsf),
-            "retry_deferred": len(deferred), "retry_recovered": sum(1 for t in deferred if t not in tsf)}
+            "retry_deferred": len(deferred), "retry_recovered": sum(1 for t in deferred if t not in lost)}
 
 
 def index_failure_fatal(core, group, const, warnings) -> bool:
@@ -353,7 +363,11 @@ def main():
             # the ISO run_date it derives from the frame filename. Passing the compact YYYYMMDD
             # used for filenames writes rows that match NOTHING and reports success — the exact
             # defect class this framework keeps paying for. `a.date` is ISO; use it, not run_date.
-            _gv = core.emit_gate_variables(cdf, info_map, stmt_map, _gd, group, a.date)
+            # ISA-1093: a phase-3 deferral already emitted its gate variables on the first pass - one record per name
+            _p3d = set(state.get("p3_deferred") or [])
+            _gv_cdf = cdf[~cdf["ticker"].isin(_p3d)] if (_is_retry and _p3d) else cdf
+            _gv = (core.emit_gate_variables(_gv_cdf, info_map, stmt_map, _gd, group, a.date)
+                   if len(_gv_cdf) else {"rows_in": 0, "error": None})
             state.setdefault("gate_vars", []).append({
                 "batch": nxt, "rows_in": _gv.get("rows_in"), "error": _gv.get("error")})
             if _gv.get("error"):
@@ -367,10 +381,18 @@ def main():
             ph3, _e = (_fg.with_backoff(core.fetch_phase3_scoring, passers, pg, overlay_inputs_for=_deep)
                        if _fg else core.fetch_phase3_scoring(passers, pg, overlay_inputs_for=_deep))  # H-5
             scored, techfail = [], []
+            passers, _p3_defer = split_phase3(passers, ph3, _is_retry)             # ISA-1093
+            if _p3_defer:
+                state.setdefault("retry_q", []).extend(_p3_defer)
+                state.setdefault("p3_deferred", []).extend(_p3_defer)
+                passers_df = passers_df[~passers_df["ticker"].isin(set(_p3_defer))]   # re-added when the retry screens them
+                print(f"RETRY_DEFERRED batch {nxt+1}: {len(_p3_defer)} scoring fetch failure(s) -> retry batch "
+                      f"({', '.join(_p3_defer[:20])})")
             for t in passers:
                 d = ph3.get(t)
                 if d is None:
-                    techfail.append({"ticker": t, "reason": "phase3_fetch_failed"}); continue
+                    techfail.append({"ticker": t, "reason": "phase3_fetch_failed",
+                                     "error": str((_e or {}).get(t) or "")[:160]}); continue
                 try:
                     info = {**(info_map.get(t) or {}), **d}
                     inc = stmt_map.get(t, {}).get("income_stmt")
@@ -392,7 +414,7 @@ def main():
             # ISA-0991: a retry batch adds no denominator and no error to the fail rate (its names were counted on the first pass)
             state["done"][str(nxt)] = ({"batch": 0, "info_err": 0, "retry": True, "retry_size": len(batch),
                                         "retry_info_err": len(info_err)} if _is_retry
-                                       else {"batch": len(batch), "info_err": len(info_err), "deferred": len(_defer)})
+                                       else {"batch": len(batch), "info_err": len(info_err), "deferred": len(_defer) + len(_p3_defer)})
             save_state(state, partial)
             done = len(state["done"]); remaining = n - done
             tb = sum(d["batch"] for d in state["done"].values())
@@ -695,6 +717,18 @@ def _selftest(verbose: bool = True) -> int:
     ck("ISA-0991 MUST-FIRE: phase-1 source failures are counted (not only phase-3)", _c["technical_source_failures"] == 1)
     ck("ISA-0991: deferred names de-duplicated; recovered = deferred minus still-failed",
        _c["retry_deferred"] == 2 and _c["retry_recovered"] == 1 and _c["phase3_techfail"] == 1)
+    ck("ISA-1093 MUST-FIRE: a passer whose scoring fetch failed is deferred, the others score now",
+       split_phase3(["A", "B", "C"], {"A": {"x": 1}, "C": {"x": 1}}, False) == (["A", "C"], ["B"]))
+    ck("ISA-1093 MUST-FIRE: on the retry batch a second failure is final (never deferred twice)",
+       split_phase3(["B"], {}, True) == (["B"], []))
+    ck("ISA-1093 NEGATIVE CONTROL: a clean batch defers nothing",
+       split_phase3(["A"], {"A": {"x": 1}}, False) == (["A"], []))
+    _c3 = technical_failure_counts([], [{"ticker": "B"}], ["B", "F"])
+    ck("ISA-1093 MUST-FIRE: a deferred name that fails phase 3 again is not counted as recovered",
+       _c3["retry_deferred"] == 2 and _c3["retry_recovered"] == 1 and _c3["phase3_techfail"] == 1)
+    ck("ISA-1093 wiring: the score stage defers through split_phase3 and never emits a name's gate variables twice",
+       "split_phase3(passers, ph3, _is_retry)" in src and '"p3_deferred", []).extend(_p3_defer)' in src
+       and "_gv_cdf = cdf[~cdf" in src)
     ck("ISA-1082 MUST-FIRE: the screener process flushes the execution ledger in a finally around main()",
        not _flush_contract_errors(src))
     ck("ISA-1082 / ISA-0498: task_authority is never statically imported by this fallback entrypoint",
